@@ -22,7 +22,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
-from openpyxl.formatting.rule import CellIsRule, ColorScaleRule, DataBarRule, FormulaRule
+from openpyxl.formatting.rule import DataBarRule, FormulaRule
 from openpyxl.workbook.defined_name import DefinedName
 
 # ============================ 目標值設定 ============================
@@ -437,8 +437,8 @@ def main():
     # 資料庫根目錄。原始匯出檔放在其下的「RAW DATA」子資料夾(檔名 DataExportMMMYYYY.xlsx，
     # 例：DataExportMAY2026.xlsx)；互動分析成品則輸出到根目錄本身。
     # 如需暫時改用其他資料夾，可設定環境變數 EVA_DB_ROOT 覆蓋(免改程式)。
-    _DB_ROOT   = os.environ.get("EVA_DB_ROOT") or \
-        r"\\omdfile\omd\PMS\17.WS服務檢討會-顧客滿意度與OCSS\01 全球滿意度彙整\01 顧客滿意度統計\滿意度資料庫"
+    _NET_ROOT = r"\\omdfile\omd\PMS\17.WS服務檢討會-顧客滿意度與OCSS\01 全球滿意度彙整\01 顧客滿意度統計\滿意度資料庫"
+    _DB_ROOT   = os.environ.get("EVA_DB_ROOT") or _NET_ROOT
     INPUT_DIR  = os.path.join(_DB_ROOT, "RAW DATA")   # 原始匯出檔(DataExport*.xlsx)所在子資料夾
     OUTPUT_DIR = _DB_ROOT                              # 互動分析成品輸出位置(根目錄)
 
@@ -471,8 +471,7 @@ def main():
     #   "FULL"      → 以最新資料【重建所有頁籤】(等同全新建檔)；目標值取 EVA_TARGETS 或程式預設，
     #                 不保留 Excel 內對分析頁的人工編輯。
     # 亦可用環境變數覆蓋(免改程式)：EVA_UPDATE_MODE=DATA_ONLY 或 FULL。
-    UPDATE_MODE = "FULL"
-    UPDATE_MODE = (os.environ.get("EVA_UPDATE_MODE") or UPDATE_MODE).strip().upper().replace(" ", "_")
+    UPDATE_MODE = (os.environ.get("EVA_UPDATE_MODE") or "FULL").strip().upper().replace(" ", "_")
     if UPDATE_MODE not in ("DATA_ONLY", "FULL"):
         print(f"　⚠ UPDATE_MODE 設定值『{UPDATE_MODE}』無效，已改用預設 FULL(重建所有頁籤)。")
         UPDATE_MODE = "FULL"
@@ -507,7 +506,6 @@ def main():
         CLEAN_MODE = "force"
     else:
         CLEAN_MODE = "off"
-    CLEAN_ENABLED = CLEAN_MODE == "force"          # 向後相容
     CLEAN_KEEP = {p for p in re.split(r"[,\s、，;；]+", (os.environ.get("EVA_CLEAN_KEEP") or "14 16 17 18 26").strip()) if p} or {"14", "16", "17", "18", "26"}
     CLEAN_QCOL = (os.environ.get("EVA_CLEAN_QCOL") or "題號").strip()
     try:
@@ -517,12 +515,9 @@ def main():
         CLEAN_HEADER1, CLEAN_HEADER = 3, 2
     CLEAN_SUBITEMS = str(os.environ.get("EVA_CLEAN_SUBITEMS", "")).strip().lower() in ("1", "true", "on", "yes")
     # 清理後另存乾淨檔：預設存到網路資料夾，檔名依資料月份自動命名為「全球顧客滿意度 (MMMYYYY)_cleaned.xlsx」
-    _DEFAULT_CLEAN_DIR = (r"\\omdfile\omd\PMS\17.WS服務檢討會-顧客滿意度與OCSS"
-                          r"\01 全球滿意度彙整\01 顧客滿意度統計\滿意度資料庫\RAW DATA")
     CLEAN_SAVE = str(os.environ.get("EVA_CLEAN_SAVE", "1")).strip().lower() in ("1", "true", "on", "yes")
-    CLEAN_SAVE_DIR = (os.environ.get("EVA_CLEAN_SAVE_DIR") or _DEFAULT_CLEAN_DIR).strip()
-    _MON3 = {1: "JAN", 2: "FEB", 3: "MAR", 4: "APR", 5: "MAY", 6: "JUN",
-             7: "JUL", 8: "AUG", 9: "SEP", 10: "OCT", 11: "NOV", 12: "DEC"}
+    CLEAN_SAVE_DIR = (os.environ.get("EVA_CLEAN_SAVE_DIR") or os.path.join(_NET_ROOT, "RAW DATA")).strip()
+    _MON3 = dict(enumerate("JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split(), 1))
     # 自動偵測標題列用的「已知欄名」(出現足夠多即視為標題列)
     _KNOWN_HEADERS = {"問卷編號", "會員卡別", "國籍", "搭機年度", "搭機月份", "班機編號",
                       "機型", "艙等", "起飛城市", "填答來源", "性別", "構面", "服務項目",
@@ -565,23 +560,21 @@ def main():
         """將清理後的兩個工作表另存為乾淨 DataExport 檔到 CLEAN_SAVE_DIR。
         檔名：全球顧客滿意度 (MMMYYYY)_cleaned.xlsx。回傳路徑或 None(未啟用/失敗)。"""
         if not CLEAN_SAVE:
-            return None
+            return
         fname = f"全球顧客滿意度 ({_period_tag(d1)})_cleaned.xlsx"
         try:
             os.makedirs(CLEAN_SAVE_DIR, exist_ok=True)
         except Exception as e:
             print(f"　⚠ 無法建立/存取清理檔資料夾，略過另存：{CLEAN_SAVE_DIR}（{e}）")
-            return None
+            return
         out = os.path.join(CLEAN_SAVE_DIR, fname)
         try:
             with pd.ExcelWriter(out, engine="openpyxl") as w:
                 d1.to_excel(w, sheet_name=SAT_SHEET[:31], index=False)
                 d2.to_excel(w, sheet_name=RSN_SHEET[:31], index=False)
             print(f"　💾 已另存清理檔：{out}")
-            return out
         except Exception as e:
             print(f"　⚠ 清理檔另存失敗(不影響儀表板產製)：{out}（{e}）")
-            return None
 
     # ---- 受保護/加密檔案自動解鎖：密碼解密(優先 msoffcrypto)或 Excel COM 解除 IRM/權限 ----
     FILE_PASSWORD = os.environ.get("EVA_FILE_PASSWORD") or ""   # 開啟密碼(常為人事代號)，由 GUI 帶入
@@ -676,19 +669,6 @@ def main():
         wb.Close(False)                             # 位置參數：SaveChanges=False
         return tmp
 
-    def _is_xlsx_zip(p):
-        """嚴謹檢查是否為『完整可解析』的 ZIP(xlsx)：不只看開頭 PK，
-        而是驗證中央目錄結尾紀錄是否存在(zipfile.is_zipfile)。"""
-        try:
-            import zipfile
-            return zipfile.is_zipfile(p)
-        except Exception:
-            try:
-                with open(p, "rb") as fh:
-                    return fh.read(4) == b"PK\x03\x04"
-            except Exception:
-                return False
-
     def _is_encrypted(p):
         """判斷檔案是否為『密碼加密』的 Office 檔。回傳 True/False；無法判斷時回傳 None。"""
         # 1) msoffcrypto(若有)最準
@@ -740,7 +720,7 @@ def main():
                         f"（注意大小寫與前置 0）。")
                 # 其他原因(可能非密碼加密/格式特殊)→ 落到 Excel COM 後援
             if decrypted:
-                if _is_xlsx_zip(tmp):
+                if zipfile.is_zipfile(tmp):
                     return tmp                      # 解密成功且為有效 xlsx
                 try:
                     os.remove(tmp)
@@ -782,7 +762,6 @@ def main():
 
         if is_zip:
             # 開頭是 PK，但仍須確認是『完整』ZIP；毀損/特殊壓縮 → 嘗試以 Excel 救援
-            import zipfile
             if zipfile.is_zipfile(path):
                 return path, False
             print(f"　⚠ 「{name}」開頭為 ZIP 但結構不完整(可能毀損或特殊壓縮)，"
@@ -901,7 +880,7 @@ def main():
     # 逐檔解析→(必要時自動解保護)→讀取兩個工作表→(視模式清理)；最後關閉背景 Excel
     if CLEAN_MODE == "auto":
         print(f"　🧹 清理模式：自動偵測（僅在有浮水印或標題不在第 1 列時清理；保留題號 {'/'.join(sorted(CLEAN_KEEP))}）")
-    elif CLEAN_ENABLED:
+    elif CLEAN_MODE == "force":
         print(f"　🧹 清理模式：一律清理（標題第 {CLEAN_HEADER1} 列、保留題號 {'/'.join(sorted(CLEAN_KEEP))}、{'含' if CLEAN_SUBITEMS else '不含'}子題）")
     # ---- 規劃進度：各階段的預估資料列數 ----
     _n_in = [count_rows(_f) for _f in INPUT_FILES]
@@ -971,14 +950,10 @@ def main():
     _Y_CN_HR, _Y_CN_R0 = _Y_SC_R0 + len(YEAR_ROWS) + 2, _Y_SC_R0 + len(YEAR_ROWS) + 3   # 回覆人數
     _Y_TG_HR, _Y_TG_R0 = _Y_CN_R0 + len(YEAR_ROWS) + 2, _Y_CN_R0 + len(YEAR_ROWS) + 3   # 目標值(第三點)
     _Y_TG_CUR_ROW = _Y_TG_R0 + YEAR_ROWS.index(_CUR_YEAR)                  # 當年度目標值該列
-    # 構面/合併項目 → 該頁第三點當年度「目標值」儲存格參照(供 add_target_gradient 引用)
-    ITEM_TGT_CELL = {}
     ITEM_TGT_COL = {}        # 構面/項目 → 在第三點之欄字母(供互動查詢依年度動態取目標)
     for _j, (_nm, _cs) in enumerate(YEAR_ITEMS):
         _key = _cs[0] if len(_cs) == 1 else _nm
-        _colL = get_column_letter(3 + _j)
-        ITEM_TGT_COL[_key] = _colL
-        ITEM_TGT_CELL[_key] = f"'{YSHEET}'!${_colL}${_Y_TG_CUR_ROW}"
+        ITEM_TGT_COL[_key] = get_column_letter(3 + _j)
 
     # 區域(依起飛城市歸併)。順序：東北亞、東南亞、歐洲/澳洲、北美、台灣、中國/香港/澳門
     REGION_ORDER = ["東北亞", "東南亞", "歐洲/澳洲", "北美", "台灣", "中國/香港/澳門"]
@@ -1043,8 +1018,6 @@ def main():
 
     def _apply_year_source_rule(df, label=""):
         """指定年度(EDM_ONLY_YEARS)僅保留『填答來源含任一 EDM 關鍵字(EDM/EMD…)』之列；其餘年度全部保留。"""
-        if df is None or "搭機年度" not in df.columns or "填答來源" not in df.columns or not EDM_ONLY_YEARS:
-            return df
         yr = df["搭機年度"].astype(str).str.strip()
         src = df["填答來源"].astype(str)
         tgt = yr.isin(EDM_ONLY_YEARS)
@@ -1083,8 +1056,6 @@ def main():
         print(f"※ 注意：下列起飛城市尚未列入區域對照，暫歸『其他』，請於 _REGION_CITIES 補上：{_unmapped}")
 
     # ---- 由資料自動判定「資料期間」範圍(可跨多年月)，供檔名與標題動態使用 ----
-    _EN_MONTHS = {"1":"JAN","2":"FEB","3":"MAR","4":"APR","5":"MAY","6":"JUN",
-                  "7":"JUL","8":"AUG","9":"SEP","10":"OCT","11":"NOV","12":"DEC"}
 
     def period_labels(df):
         """由明細資料推導資料期間文字，回傳 (中文, 中文緊湊, 英文, 月別數)。"""
@@ -1097,7 +1068,7 @@ def main():
         first, last, n = per.iloc[0], per.iloc[-1], len(per)
         tw = lambda r: f"{r['搭機年度']} 年 {r['搭機月份']} 月"
         tight = lambda r: f"{r['搭機年度']}年{r['搭機月份']}月"
-        en = lambda r: f"{_EN_MONTHS.get(str(r['_m']), r['搭機月份'])} {r['搭機年度']}"
+        en = lambda r: f"{_MON3.get(r['_m'], r['搭機月份'])} {r['搭機年度']}"
         if n == 1:
             return tw(last), tight(last), en(last), n
         return (f"{tw(first)} ～ {tw(last)}（共 {n} 個月別）", f"{tight(first)}～{tight(last)}",
@@ -1156,8 +1127,7 @@ def main():
     # 而 Excel 的 SUMIFS/AVERAGEIFS 只加總數值、會略過文字 → 導致平均顯示 0。
     # 故在寫入明細前強制數值化，確保各年度分數統計一致正確。
     sat["分數"] = pd.to_numeric(sat["分數"], errors="coerce")
-    if "關聯分數" in rsn.columns:
-        rsn["關聯分數"] = pd.to_numeric(rsn["關聯分數"], errors="coerce")
+    rsn["關聯分數"] = pd.to_numeric(rsn["關聯分數"], errors="coerce")
     _bad = int(sat["分數"].isna().sum())
     if _bad:
         print(f"　⚠ 滿意度分數有 {_bad:,} 列非數值，已視為空值不列入加總(請檢查來源檔分數欄)。")
@@ -1203,8 +1173,7 @@ def main():
             "搭機年度": opts(sdf["搭機年度"], sorted(sdf["搭機年度"].dropna().unique(), key=_numkey)),
             "搭機月份": opts(sdf["搭機月份"], sorted(sdf["搭機月份"].dropna().unique(), key=_numkey)),
         }
-        _rcol = "待改善原因" if "待改善原因" in rdf.columns else "原因選項"
-        R = sorted(x for x in rdf[_rcol].dropna().astype(str).str.strip().unique() if x not in ("", "nan", "None"))
+        R = sorted(x for x in rdf["待改善原因"].dropna().astype(str).str.strip().unique() if x not in ("", "nan", "None"))
         return L, R
 
     LISTS, REASON_LIST = build_lists(sat, rsn)
@@ -1220,16 +1189,43 @@ def main():
     WHITE, BLACK, GREY, LGREY = "FFFFFF", "1A1A1A", "595959", "D9D9D9"
     INPUT_FILL  = "FFF7E0"   # 可輸入欄(淡黃)
 
-    def F(sz=11, b=False, color=BLACK, italic=False):
-        return Font(name=FN, size=sz, bold=b, color=color, italic=italic)
+    def F(sz=11, b=False, color=BLACK):
+        return Font(name=FN, size=sz, bold=b, color=color)
     def fill(c):  return PatternFill("solid", fgColor=c)
-    def side(c=LGREY, st="thin"): return Side(style=st, color=c)
     def box(c=LGREY, st="thin"):
-        s = side(c, st); return Border(left=s, right=s, top=s, bottom=s)
+        s = Side(style=st, color=c); return Border(left=s, right=s, top=s, bottom=s)
     C = Alignment(horizontal="center", vertical="center", wrap_text=True)
     L = Alignment(horizontal="left", vertical="center", wrap_text=True)
     Rr = Alignment(horizontal="right", vertical="center")
     thin_box = box(); mid_box = box(EVA_MID)
+
+    def put(ws, row, col, value, font, bg=None, align=None, border=thin_box, fmt=None):
+        """寫入一格並一次設定字型、底色、對齊、框線與數字格式。"""
+        cell = ws.cell(row=row, column=col)
+        if value is not None: cell.value = value
+        if font: cell.font = font
+        if bg: cell.fill = fill(bg)
+        if align: cell.alignment = align
+        if border: cell.border = border
+        if fmt: cell.number_format = fmt
+        return cell
+
+    def band(ws, rng, value, font, bg, align=None):
+        """合併一段儲存格並填滿底色(標題列、說明列)。"""
+        ws.merge_cells(rng)
+        top = ws[rng.split(":")[0]]
+        top.value, top.font = value, font
+        if align: top.alignment = align
+        for row in ws[rng]:
+            for cell in row: cell.fill = fill(bg)
+
+    def new_sheet(title, tab, widths, index=None):
+        ws = wb.create_sheet(title, index)
+        ws.sheet_properties.tabColor = tab
+        ws.sheet_view.showGridLines = False
+        for col, w in widths.items():
+            ws.column_dimensions[col].width = w
+        return ws
 
     # ---- 共用「依目標值雙向漸層」著色：達標(≥目標)綠、越高越深綠；未達標(<目標)紅、越低越深紅(無黃色) ----
     _GRAD_GREEN = [(0.20, "1B7E3F", "FFFFFF"), (0.10, "4CAE6A", "06402B"),
@@ -1241,11 +1237,10 @@ def main():
         return FormulaRule(formula=[cond],
                            fill=PatternFill(start_color=bg, end_color=bg, fill_type="solid"),
                            font=Font(name=FN, color=fg, bold=True), stopIfTrue=True)
-    def add_target_gradient(ws, cell_range, anchor, target, target_is_cell=False):
+    def add_target_gradient(ws, cell_range, anchor, tgt):
         """對 cell_range 依「分數−目標」雙向著色。
-        anchor=範圍左上格(相對基準)；target=固定數值字串(如 '4.49') 或 目標儲存格參照。"""
-        tgt = target if target_is_cell else f"{float(target):.4f}"
-        guard = f"ISNUMBER({anchor})" + (f',{tgt}<>""' if target_is_cell else "")
+        anchor=範圍左上格(相對基準)；tgt=目標儲存格參照。"""
+        guard = f'ISNUMBER({anchor}),{tgt}<>""'
         for thr, bg, fg in _GRAD_GREEN:
             ws.conditional_formatting.add(cell_range, _grad_fill_rule(
                 f"AND({guard},{anchor}-{tgt}>={thr})", bg, fg))
@@ -1256,9 +1251,9 @@ def main():
 
     # ============================ 3. 建立工作簿 ============================
     # ---- 明細資料表寫入器(來源資料，供公式引用)；可用於全新建立或更新模式 ----
-    def write_data_sheet(wb, name, dataframe, tab=EVA_MID):
+    def write_data_sheet(wb, name, dataframe):
         ws = wb.create_sheet(name)
-        ws.sheet_properties.tabColor = tab
+        ws.sheet_properties.tabColor = EVA_MID
         cols = list(dataframe.columns)
         ws.append(cols)
         for cell in ws[1]:
@@ -1276,7 +1271,6 @@ def main():
         ws.freeze_panes = "A2"
         ws.auto_filter.ref = f"A1:{get_column_letter(len(cols))}{len(dataframe)+1}"
         ws.sheet_view.showGridLines = False
-        return ws
 
     # ---- 「清單」頁之月份清單與連動清單寫入器；全新建立與更新模式共用，避免兩邊內容不一致 ----
     # 「區域以下」的維度 → 依所選區域連動(靜態具名清單 + INDIRECT)
@@ -1513,6 +1507,8 @@ def main():
         各項目的筆數/平均公式由 H7、F7 改換項目條件而得，故與畫面篩選條件完全一致。"""
         wd, wt = wb_["互動查詢"], wb_["目標參照"]
         T = "目標參照!"
+        ind = f"INDIRECT(\"'{YSHEET}'!\"&$A$12&$B$12)"
+        wt["C12"] = f'=IF($A$12="","",IF({ind}="","",{ind}))'      # 動態目標值(目標留空→空白，避免被當成 0)
         for j, h in enumerate(("項目", "筆數", "平均", "目標", "達標(1/0)")):
             wt.cell(row=1, column=14 + j, value=h)
         for r, dim in enumerate(DIM_ORDER, 2):             # N..R 欄，各項目一列
@@ -1577,9 +1573,7 @@ def main():
             rows = []
             for row in sheet.iter_rows(min_row=2, values_only=True):
                 rows.append(row); PROGRESS.row()
-            import pandas as _pd
-            df = _pd.DataFrame(rows, columns=[c.value for c in sheet[1]]) if rows else _pd.DataFrame(columns=columns)
-            return df
+            return pd.DataFrame(rows, columns=[c.value for c in sheet[1]]) if rows else pd.DataFrame(columns=columns)
 
         ws_sat = wb["滿意度明細"]; ws_rsn = wb["原因明細"]
         _ex_sat = _read_detail_df(ws_sat, list(sat.columns))
@@ -1600,13 +1594,11 @@ def main():
         _added_sat, _added_rsn = len(_new_sat), len(_new_rsn)
 
         # 累積後資料(現有 + 新增)→ 重新推導清單，使下拉含全部累積期間之分類
-        import pandas as _pd
-        _comb_sat = _pd.concat([_ex_sat, _new_sat], ignore_index=True) if len(_ex_sat) else _new_sat
-        _comb_rsn = _pd.concat([_ex_rsn, _new_rsn], ignore_index=True) if len(_ex_rsn) else _new_rsn
+        _comb_sat = pd.concat([_ex_sat, _new_sat], ignore_index=True) if len(_ex_sat) else _new_sat
+        _comb_rsn = pd.concat([_ex_rsn, _new_rsn], ignore_index=True) if len(_ex_rsn) else _new_rsn
         for _df_c in (_comb_sat, _comb_rsn):
             for _c in ("搭機年度", "搭機月份"):
-                if _c in _df_c.columns:
-                    _df_c[_c] = _to_int_str(_df_c[_c])
+                _df_c[_c] = _to_int_str(_df_c[_c])
         LISTS, REASON_LIST = build_lists(_comb_sat, _comb_rsn)
 
         # ---- 同步刷新「清單」分頁類別欄 + 各分頁下拉選單範圍(依累積後資料) ----
@@ -1720,9 +1712,6 @@ def main():
         # 舊檔升級：加上標題尾翼標誌、「綜合滿意度等級」改為「達標狀態」
         add_title_logos(wb)
         if "互動查詢" in wb.sheetnames and wb["互動查詢"]["H10"].value == "綜合滿意度等級":
-            wt = wb["目標參照"]
-            _ind12 = f"INDIRECT(\"'{YSHEET}'!\"&$A$12&$B$12)"
-            wt["C12"] = f'=IF($A$12="","",IF({_ind12}="","",{_ind12}))'      # 舊版目標留空時會得到 0
             write_target_status(wb)
             print("　已將「綜合滿意度等級」改為「達標狀態」。")
         # 舊檔「年度目標達成」只列出建檔當時的年度 → 有新年度時提示重建
@@ -1760,8 +1749,8 @@ def main():
     PROGRESS.stage(-2)
     wb = Workbook()
 
-    ws_sat = write_data_sheet(wb, "滿意度明細", sat)
-    ws_rsn = write_data_sheet(wb, "原因明細", rsn)
+    write_data_sheet(wb, "滿意度明細", sat)
+    write_data_sheet(wb, "原因明細", rsn)
 
     # ---- 3b. 清單表(下拉式選單來源；隱藏) ----
     ws_list = wb.create_sheet("清單")
@@ -1800,8 +1789,7 @@ def main():
     def _ord(dims):  # 依主排序排列維度子集
         return [d for d in MASTER_ORDER if d in dims]
 
-    ALL_DIMS = list(MASTER_ORDER)
-    DIM_CRIT_ROW = {d: i + 2 for i, d in enumerate(ALL_DIMS)}       # 構面=2 … 來源=13
+    DIM_CRIT_ROW = {d: i + 2 for i, d in enumerate(MASTER_ORDER)}       # 構面=2 … 來源=13
     DIM_LABEL = {"構面": "滿意度項目"}                                 # 顯示用標籤(其餘同名)
     # 各分頁的條件轉換欄(互動查詢沿用既有 AB；其餘分頁各自一欄)
     CRIT_OV, CRIT_CR, CRIT_CT, CRIT_RS = "AC", "AD", "AE", "AF"
@@ -1828,45 +1816,32 @@ def main():
                     (CRIT_CT, "城市排行", CT_DIMS, 11, 4),
                     (CRIT_RS, "原因解析", RS_DIMS, 7, 4)]
     for _cc, _sn, _dims, _lcol, _trow in _PANEL_MONTH:
-        if "搭機月份" in _dims:
-            _MONTH_LH[_cc] = _alloc_month_lh(_sn, get_column_letter(_lcol + 1), _trow + _dims.index("搭機月份"))
+        _MONTH_LH[_cc] = _alloc_month_lh(_sn, get_column_letter(_lcol + 1), _trow + _dims.index("搭機月份"))
     _MONTH_LH["互動查詢"] = _alloc_month_lh("互動查詢", "C", 8)   # 互動查詢月份篩選格 C8(起)、D8(迄)
 
     def _month_range_pair(col_ref, lo_hi):
         lo, hi = lo_hi
         return f'{col_ref},">="&{lo},{col_ref},"<="&{hi}'
 
-    def sat_pairs(dims, crit_col):   # 給 COUNTIFS/AVERAGEIFS 的「滿意度明細範圍,條件」配對
-        out = []
-        for d in dims:
-            if d == "搭機月份" and crit_col in _MONTH_LH:
-                out.append(_month_range_pair(sat_col(SAT_COL[d]), _MONTH_LH[crit_col]))
-            else:
-                out.append(f"{sat_col(SAT_COL[d])},清單!${crit_col}${DIM_CRIT_ROW[d]}")
-        return ",".join(out)
-    def rsn_pairs(dims, crit_col):   # 同上，對應原因明細
-        out = []
-        for d in dims:
-            if d == "搭機月份" and crit_col in _MONTH_LH:
-                out.append(_month_range_pair(rsn_col(RSN_COL[d]), _MONTH_LH[crit_col]))
-            else:
-                out.append(f"{rsn_col(RSN_COL[d])},清單!${crit_col}${DIM_CRIT_ROW[d]}")
-        return ",".join(out)
+    def pairs(dims, crit_col, colf, colmap):   # 給 COUNTIFS/AVERAGEIFS 的「明細範圍,條件」配對
+        return ",".join(_month_range_pair(colf(colmap[d]), _MONTH_LH[crit_col]) if d == "搭機月份" else
+                        f"{colf(colmap[d])},清單!${crit_col}${DIM_CRIT_ROW[d]}" for d in dims)
+    def sat_pairs(dims, crit_col): return pairs(dims, crit_col, sat_col, SAT_COL)
+    def rsn_pairs(dims, crit_col): return pairs(dims, crit_col, rsn_col, RSN_COL)
 
-    def build_filter_panel_v(ws, sheet_name, dims, crit_col, label_col, top_row=4, title_row=2):
+    def build_filter_panel_v(ws, sheet_name, dims, crit_col, label_col, top_row=4):
         """於分頁右側建立垂直篩選面板：含標題、各維度下拉輸入格(資料驗證)，
            並在『清單』表 {crit_col} 欄建立『全部→*』條件轉換儲存格，供 COUNTIFS/AVERAGEIFS 引用。"""
         Lc, Ic = label_col, label_col + 1
         Lcl, Icl = get_column_letter(Lc), get_column_letter(Ic)
-        ws.merge_cells(start_row=title_row, start_column=Lc, end_row=title_row, end_column=Ic)
-        t = ws.cell(row=title_row, column=Lc, value="▍篩選條件(本頁)")
+        ws.merge_cells(start_row=2, start_column=Lc, end_row=2, end_column=Ic)
+        t = ws.cell(row=2, column=Lc, value="▍篩選條件(本頁)")
         t.font = F(10.5, True, WHITE); t.fill = fill(EVA_MID); t.alignment = C
-        ws.cell(row=title_row, column=Ic).fill = fill(EVA_MID)
+        ws.cell(row=2, column=Ic).fill = fill(EVA_MID)
         # 本頁「區域」「起飛城市」輸入格 → 供區域以下維度 / 城市→班機 連動(Req3)
-        _panel_regidx = _panel_reg_ref = _panel_city_ref = None
-        if "區域" in dims:
-            _panel_reg_ref = f"'{sheet_name}'!${Icl}${top_row + dims.index('區域')}"
-            _panel_regidx = _region_idx(_panel_reg_ref)
+        _panel_city_ref = None
+        _panel_reg_ref = f"'{sheet_name}'!${Icl}${top_row + dims.index('區域')}"
+        _panel_regidx = _region_idx(_panel_reg_ref)
         if "起飛城市" in dims:
             _panel_city_ref = f"'{sheet_name}'!${Icl}${top_row + dims.index('起飛城市')}"
         for i, dim in enumerate(dims):
@@ -1875,9 +1850,9 @@ def main():
             lab.font = F(9, True, EVA_GREEN); lab.fill = fill(EVA_LIGHT2); lab.alignment = L; lab.border = thin_box
             inp = ws.cell(row=rr, column=Ic, value="全部")
             inp.font = F(9, True, BLACK); inp.alignment = C; inp.fill = fill(INPUT_FILL); inp.border = box(EVA_GOLD, "medium")
-            if dim == "班機編號" and _panel_regidx:
+            if dim == "班機編號":
                 _src = _flight_source(_panel_reg_ref, _panel_regidx, _panel_city_ref)
-            elif dim in DEP_DIMS and _panel_regidx:
+            elif dim in DEP_DIMS:
                 _src = _dep_source(dim, _panel_regidx)
             elif dim == "搭機月份":
                 continue                       # 起月/迄月兩格由 setup_month_ranges 設定
@@ -1892,10 +1867,8 @@ def main():
         ws.column_dimensions[Icl].width = 13
         hint = ws.cell(row=top_row + len(dims), column=Lc, value="↑ 黃底可下拉篩選")
         hint.font = F(8, False, GREY)
-        return top_row + len(dims)   # 面板最後一列
 
     # 構面 × 原因 次數矩陣(隱藏，供「問卷項目總覽」找出各構面最主要原因；隨該頁篩選連動)
-    RSN_R_LO, RSN_R_HI = 2, FORMULA_MAX_ROW
     G_REASON_LO = 2
     G_REASON_HI = 1 + len(REASON_LIST)        # T2:T{...}
     for i, v in enumerate(REASON_LIST, G_REASON_LO):
@@ -1908,26 +1881,23 @@ def main():
         ws_list[f"{gcol}1"] = dim
         for i in range(G_REASON_LO, G_REASON_HI + 1):
             ws_list[f"{gcol}{i}"] = (
-                f"=COUNTIFS('原因明細'!$J${RSN_R_LO}:$J${RSN_R_HI},{gcol}$1,"
-                f"'原因明細'!$Q${RSN_R_LO}:$Q${RSN_R_HI},$T{i},{_OV_GRID_PAIRS})")
+                f"=COUNTIFS({rsn_col('J')},{gcol}$1,"
+                f"{rsn_col('Q')},$T{i},{_OV_GRID_PAIRS})")
     GRID_REASON_RNG = f"清單!$T${G_REASON_LO}:$T${G_REASON_HI}"
 
     # ============================ 4b. 互動查詢專用篩選條件 ============================
     # 篩選格 D6..D17 依 MASTER_ORDER 排列；(資料欄, 篩選格)由維度→欄位對照自動推導。
-    SAT_CONDS = [(SAT_COL[d], f"$D${6 + i}") for i, d in enumerate(MASTER_ORDER)]
-    RSN_CONDS = [(RSN_COL[d], f"$D${6 + i}") for i, d in enumerate(MASTER_ORDER)]
     _DASH_ROW = {d: 6 + i for i, d in enumerate(MASTER_ORDER)}   # 維度→互動查詢篩選列
     # ---- 效能關鍵：以 COUNTIFS/AVERAGEIFS 取代逐列 SUMPRODUCT ----
     # 在隱藏的「清單」表 AB 欄放 11 個「條件轉換」儲存格：選「全部」→ "*"(萬用字元，比對所有)，
     # 否則 → 該下拉值。COUNTIFS/AVERAGEIFS 原生函式遠快於 SUMPRODUCT，且不需逐列輔助公式。
-    FILTER_ROWS = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]   # 篩選儲存格 D6..D17(D17=區域)
     DASH = "互動查詢"
     ws_list["AB1"] = "條件轉換(全部→*)"; ws_list["AB1"].font = F(9, True, WHITE); ws_list["AB1"].fill = fill(EVA_GREEN)
-    for fr in FILTER_ROWS:
+    for fr in _DASH_ROW.values():
         # 一律以 &"" 強制轉文字：避免 Excel 將數字外觀之下拉值(機型321、年度2026、班機等)
         # 存成數值，導致 COUNTIFS 以數值條件比對文字明細欄位而配不到(篩選後無資料)。
         ws_list[f"AB{fr}"] = f'=IF({DASH}!$D${fr}="全部","*",{DASH}!$D${fr}&"")'
-    CRIT = {fr: f"清單!$AB${fr}" for fr in FILTER_ROWS}   # 篩選列 -> 條件儲存格參照
+    CRIT = {fr: f"清單!$AB${fr}" for fr in _DASH_ROW.values()}   # 篩選列 -> 條件儲存格參照
 
     # ---- 合併構面支援(僅互動查詢)：構面條件拆成 A/B 兩格，公式以兩段相加實作 OR ----
     # 選「全部」→A="*",B=哨符；選單一構面→A=該值,B=哨符；選合併項→A=第1構面,B=第2構面。
@@ -1951,26 +1921,15 @@ def main():
         ws_list[f"AH{i}"] = v
     FACE_PLUS_RANGE = f"'清單'!$AH$2:$AH${len(_face_list) + 1}"
 
-    def _frow(fc):                 # "$D$6" -> 6
-        return int(fc.split("$")[-1])
-    _MROW = 6 + MASTER_ORDER.index("搭機月份")    # 互動查詢月份篩選列(=8)
-    def crit_pairs(conds, colf):   # 產生 COUNTIFS/AVERAGEIFS 的「範圍,條件」配對字串
-        out = []
-        _lh = _MONTH_LH.get("互動查詢")
-        for dc, fc in conds:
-            if _frow(fc) == _MROW and _lh:        # 月份 → 介於 起月～迄月(範圍)
-                out.append(_month_range_pair(colf(dc), _lh))
-            else:
-                out.append(f"{colf(dc)},{CRIT[_frow(fc)]}")
-        return ",".join(out)
+    def dash_pairs(colf, colmap):  # 互動查詢：項目以外各條件的「範圍,條件」配對
+        return ",".join(_month_range_pair(colf(colmap[d]), _MONTH_LH["互動查詢"]) if d == "搭機月份" else
+                        f"{colf(colmap[d])},{CRIT[fr]}" for d, fr in _DASH_ROW.items() if d != "構面")
 
     SCORE = sat_col("M")           # 分數欄範圍(數值)
 
     # ---- 合併構面：移除構面後之基礎條件 + 兩段相加之度量產生器(供互動查詢) ----
-    SAT_CONDS_BASE = [c for c in SAT_CONDS if c != ("L", "$D$6")]
-    RSN_CONDS_BASE = [c for c in RSN_CONDS if c != ("J", "$D$6")]
-    PAIRS_SAT_BASE = crit_pairs(SAT_CONDS_BASE, sat_col)
-    PAIRS_RSN_BASE = crit_pairs(RSN_CONDS_BASE, rsn_col)
+    PAIRS_SAT_BASE = dash_pairs(sat_col, SAT_COL)
+    PAIRS_RSN_BASE = dash_pairs(rsn_col, RSN_COL)
     SAT_FACE, RSN_FACE = sat_col("L"), rsn_col("J")   # 構面欄範圍(滿意度明細L / 原因明細J)
 
     def cnt_sat(extra=""):    # 兩段 COUNTIFS 相加(A 段 + B 段)，extra 為額外條件(如分數)
@@ -2016,7 +1975,6 @@ def main():
 
     # ── 篩選條件區 (左) ──
     merge_set("B5:D5", "▍篩選條件", F(12, True, EVA_GREEN), EVA_LIGHT, L, mid_box)
-    FILTERS = [(DIM_LABEL.get(d, d), d, 6 + i) for i, d in enumerate(MASTER_ORDER)]
     # ====================== Req3：依區域連動下拉(區域以下所有維度) ======================
     # 為「區域以下」每個維度，預先建立『每區域該維度實際出現的值』之靜態具名清單(<前綴>_<區域序號>)，
     # 並以 MATCH 取得所選區域之序號、INDIRECT 拼出對應清單。全部為一般公式(無動態陣列/無非法字元)，
@@ -2053,13 +2011,11 @@ def main():
     for d in DEP_DIMS:
         DV_SOURCE[d] = _dep_source(d, _dash_regidx)
     DV_SOURCE["班機編號"] = _flight_source(_dash_reg_ref, _dash_regidx, f"{DASH}!$D${_DASH_ROW['起飛城市']}")
-    for label, key, r in FILTERS:
-        ws[f"B{r}"] = label; ws[f"B{r}"].font = F(11, True, EVA_GREEN)
-        ws[f"B{r}"].alignment = L; ws[f"B{r}"].fill = fill(EVA_LIGHT2); ws[f"B{r}"].border = thin_box
-        ws[f"C{r}"].fill = fill(EVA_LIGHT2); ws[f"C{r}"].border = thin_box
-        dcell = ws[f"D{r}"]
-        dcell.value = "全部"; dcell.font = F(11, True, BLACK)
-        dcell.alignment = C; dcell.fill = fill(INPUT_FILL); dcell.border = box(EVA_GOLD, "medium")
+    for key, r in _DASH_ROW.items():
+        label = DIM_LABEL.get(key, key)
+        put(ws, r, 2, label, F(11, True, EVA_GREEN), EVA_LIGHT2, L)
+        put(ws, r, 3, None, None, EVA_LIGHT2)
+        dcell = put(ws, r, 4, "全部", F(11, True, BLACK), INPUT_FILL, C, box(EVA_GOLD, "medium"))
         if key == "搭機月份":
             continue                           # 起月/迄月兩格由 setup_month_ranges 設定
         dv = DataValidation(type="list", formula1=DV_SOURCE[key], allow_blank=False)
@@ -2070,11 +2026,9 @@ def main():
     merge_set("F5:K5", "▍即時分析結果", F(12, True, EVA_GREEN), EVA_LIGHT, L, mid_box)
 
     # KPI 卡片 (三張)：平均分數 / 回覆筆數 / 滿意占比(4-5)
-    def kpi(label_rng, val_rng, label, formula, numfmt, big=20, valcolor=EVA_GREEN, valfill=WHITE):
+    def kpi(label_rng, val_rng, label, formula, numfmt, big=20, valcolor=EVA_GREEN):
         merge_set(label_rng, label, F(10, True, WHITE), EVA_MID, C, thin_box)
-        c = merge_set(val_rng, None, F(big, True, valcolor), valfill, C, thin_box, numfmt)
-        c.value = formula
-        return c
+        merge_set(val_rng, formula, F(big, True, valcolor), WHITE, C, thin_box, numfmt)
 
     kpi("F6:G6", "F7:G9", "平均滿意度分數",
         f'=IF($H$7<={MIN_N},IF($H$7=0,"無資料","—"),IFERROR({sum_sat()}/$H$7,"無資料"))', "0.00")
@@ -2105,9 +2059,7 @@ def main():
     _YR_TBL = f"{TGT}!$D$2:$E${1 + len(YEAR_ROWS)}"
     wsT["A12"] = f'=IFERROR(VLOOKUP({DASH}!$D$6,{_ALAN_TBL},2,FALSE),"")'                  # 構面→目標欄字母
     wsT["B12"] = f'=IFERROR(VLOOKUP({DASH}!$D$7,{_YR_TBL},2,FALSE),{_Y_TG_CUR_ROW})'       # 年度→目標列(全部/查無→當年度)
-    _ind12 = f"INDIRECT(\"'{YSHEET}'!\"&$A$12&$B$12)"
-    wsT["C12"] = f'=IF($A$12="","",IF({_ind12}="","",{_ind12}))'      # 動態目標值(目標留空→空白，避免被當成 0)
-    add_target_gradient(ws, "F7", "$F$7", f"{TGT}!$C$12", target_is_cell=True)
+    add_target_gradient(ws, "F7", "$F$7", f"{TGT}!$C$12")
     write_target_status(wb)
 
     # ---- 問卷項目總覽/交叉分析/城市排行：著色目標亦隨『各頁自己的年度篩選』動態切換(同 F7 機制) ----
@@ -2131,30 +2083,19 @@ def main():
 
     # ── 分數分布 (左下；因新增「區域」篩選，整體下移一列至18起) ──
     merge_set("B18:D18", "▍分數分布", F(12, True, EVA_GREEN), EVA_LIGHT, L, mid_box)
-    hdr = ["分數", "筆數", "占比"]
-    for j, h in enumerate(hdr):
-        cell = ws.cell(row=19, column=2 + j, value=h)
-        cell.font = F(10, True, WHITE); cell.fill = fill(EVA_GREEN); cell.alignment = C; cell.border = thin_box
+    for j, h in enumerate(("分數", "筆數", "占比")):
+        put(ws, 19, 2 + j, h, F(10, True, WHITE), EVA_GREEN, C)
     score_labels = {5: "5分 非常滿意", 4: "4分 滿意", 3: "3分 普通", 2: "2分 不滿意", 1: "1分 非常不滿意"}
     for idx, sc in enumerate([5, 4, 3, 2, 1]):
         r = 20 + idx
-        a = ws.cell(row=r, column=2, value=score_labels[sc]); a.font = F(10); a.alignment = L; a.border = thin_box
-        b = ws.cell(row=r, column=3); b.value = f'={cnt_sat(f",{SCORE}," + chr(34) + "=" + str(sc) + chr(34))}'
-        b.font = F(10); b.alignment = Rr; b.number_format = "#,##0"; b.border = thin_box
-        c = ws.cell(row=r, column=4); c.value = f'=IFERROR(C{r}/$H$7,"—")'
-        c.font = F(10); c.alignment = Rr; c.number_format = "0.0%"; c.border = thin_box
-        a.fill = fill(EVA_LIGHT2 if idx % 2 else WHITE)
-        b.fill = fill(EVA_LIGHT2 if idx % 2 else WHITE)
-        c.fill = fill(EVA_LIGHT2 if idx % 2 else WHITE)
+        bg = EVA_LIGHT2 if idx % 2 else WHITE
+        put(ws, r, 2, score_labels[sc], F(10), bg, L)
+        put(ws, r, 3, f'={cnt_sat(f",{SCORE}," + chr(34) + "=" + str(sc) + chr(34))}', F(10), bg, Rr, thin_box, "#,##0")
+        put(ws, r, 4, f'=IFERROR(C{r}/$H$7,"—")', F(10), bg, Rr, thin_box, "0.0%")
     # 合計列
-    r = 25
-    ws.cell(row=r, column=2, value="合計").font = F(10, True)
-    ws.cell(row=r, column=2).alignment = L; ws.cell(row=r, column=2).border = thin_box
-    ws.cell(row=r, column=2).fill = fill(EVA_LIGHT)
-    tb = ws.cell(row=r, column=3, value="=SUM(C20:C24)"); tb.font = F(10, True); tb.alignment = Rr
-    tb.number_format = "#,##0"; tb.border = thin_box; tb.fill = fill(EVA_LIGHT)
-    tc = ws.cell(row=r, column=4, value="=IFERROR(SUM(D20:D24),0)"); tc.font = F(10, True); tc.alignment = Rr
-    tc.number_format = "0.0%"; tc.border = thin_box; tc.fill = fill(EVA_LIGHT)
+    put(ws, 25, 2, "合計", F(10, True), EVA_LIGHT, L)
+    put(ws, 25, 3, "=SUM(C20:C24)", F(10, True), EVA_LIGHT, Rr, thin_box, "#,##0")
+    put(ws, 25, 4, "=IFERROR(SUM(D20:D24),0)", F(10, True), EVA_LIGHT, Rr, thin_box, "0.0%")
     # 筆數 資料條
     ws.conditional_formatting.add("C20:C24",
         DataBarRule(start_type="num", start_value=0, end_type="max",
@@ -2163,46 +2104,35 @@ def main():
     # ── 待改善原因 TOP10 (右下) ──
     merge_set("F17:K17", "▍三分(含)以下 待改善原因 TOP 10", F(12, True, EVA_GREEN), EVA_LIGHT, L, mid_box)
     ws.merge_cells("G18:J18")
-    for col, h in [("F", "排名"), ("G", "待改善原因"), ("K", "提及次數")]:
-        cell = ws[f"{col}18"]; cell.value = h; cell.font = F(10, True, WHITE)
-        cell.fill = fill(EVA_GREEN); cell.alignment = C; cell.border = thin_box
-    ws["H18"].fill = fill(EVA_GREEN); ws["I18"].fill = fill(EVA_GREEN); ws["J18"].fill = fill(EVA_GREEN)
-    ws["H18"].border = thin_box; ws["I18"].border = thin_box; ws["J18"].border = thin_box
+    for col, h in ((6, "排名"), (7, "待改善原因"), (8, None), (9, None), (10, None), (11, "提及次數")):
+        put(ws, 18, col, h, F(10, True, WHITE) if h else None, EVA_GREEN, C if h else None)
 
-    # 隱藏計算區(原因動態次數)放在 N:P 欄，rows 6.. (29 項)
-    ws.column_dimensions["N"].hidden = True
-    ws.column_dimensions["O"].hidden = True
-    ws.column_dimensions["P"].hidden = True
-    calc_start = 6
-    for i, name in enumerate(REASON_LIST):
-        rr = calc_start + i
-        ws[f"N{rr}"] = name
-        _rsn_opt = rsn_col("Q")          # 原因明細 Q 欄=待改善原因(細項優先，空白取原因選項)
-        ws[f"O{rr}"] = "=" + cnt_rsn(f",{_rsn_opt},$N{rr}")
-        ws[f"O{rr}"].number_format = "#,##0"
-        # 加極小排序鍵以打破同分(以列序)
-        ws[f"P{rr}"] = f"=O{rr}+ROW()/100000"
-    calc_end = calc_start + len(REASON_LIST) - 1
-    NRNG = f"$N${calc_start}:$N${calc_end}"
-    ORNG = f"$O${calc_start}:$O${calc_end}"
-    PRNG = f"$P${calc_start}:$P${calc_end}"
+    def reason_calc(ws_, count):
+        """隱藏計算區(N:P 欄，第 6 列起)：各原因次數與排序鍵(加極小值以列序打破同分)；回傳名次→(名稱公式, 次數公式)。"""
+        for col in "NOP":
+            ws_.column_dimensions[col].hidden = True
+        for rr, name in enumerate(REASON_LIST, 6):
+            ws_[f"N{rr}"] = name
+            ws_[f"O{rr}"] = "=" + count(f"{rsn_col('Q')},$N{rr}")
+            ws_[f"O{rr}"].number_format = "#,##0"
+            ws_[f"P{rr}"] = f"=O{rr}+ROW()/100000"
+        pre = "" if ws_ is ws else f"{ws_.title}!"
+        N_, O_, P_ = (f"{pre}${c}$6:${c}${5 + len(REASON_LIST)}" for c in "NOP")
+        return O_, lambda k: [f'=IFERROR(INDEX({x},MATCH(LARGE({P_},{k}),{P_},0)),"—")' for x in (N_, O_)]
+    _, ranked = reason_calc(ws, lambda c: cnt_rsn("," + c))
     # TOP10 顯示
     for k in range(1, 11):
         r = 18 + k
         ws.merge_cells(f"G{r}:J{r}")
-        rank = ws[f"F{r}"]; rank.value = k; rank.font = F(10, True, EVA_GREEN); rank.alignment = C; rank.border = thin_box
-        nm = ws[f"G{r}"]
-        nm.value = (f'=IFERROR(INDEX({NRNG},MATCH(LARGE({PRNG},{k}),{PRNG},0)),"—")')
-        nm.font = F(10); nm.alignment = L; nm.border = thin_box
-        cnt = ws[f"K{r}"]
-        cnt.value = (f'=IFERROR(INDEX({ORNG},MATCH(LARGE({PRNG},{k}),{PRNG},0)),"—")')
-        cnt.font = F(10, True, EVA_ORANGE); cnt.alignment = Rr; cnt.number_format = "#,##0"; cnt.border = thin_box
+        name_f, count_f = ranked(k)
+        put(ws, r, 6, k, F(10, True, EVA_GREEN), None, C)
+        put(ws, r, 7, name_f, F(10), None, L)
+        put(ws, r, 11, count_f, F(10, True, EVA_ORANGE), None, Rr, thin_box, "#,##0")
         for cc in [f"H{r}", f"I{r}", f"J{r}"]:
             ws[cc].border = thin_box
         fillc = EVA_LIGHT2 if k % 2 == 0 else WHITE
         for col in ["F", "G", "H", "I", "J", "K"]:
-            if ws[f"{col}{r}"].fill.fgColor.rgb in (None, "00000000"):
-                ws[f"{col}{r}"].fill = fill(fillc)
+            ws[f"{col}{r}"].fill = fill(fillc)
 
     # 註腳（移到 TOP10 表格下方，避免覆蓋；TOP10 佔 19~28 列）
     merge_set("B30:L31",
@@ -2217,239 +2147,120 @@ def main():
         ws.row_dimensions[r].height = 22
 
     # ============================ 6. 問卷項目總覽 ============================
-    ws2 = wb.create_sheet("問卷項目總覽")
-    ws2.sheet_properties.tabColor = EVA_MID
-    ws2.sheet_view.showGridLines = False
-    for col, w in {"A": 3, "B": 18, "C": 12, "D": 12, "E": 13, "F": 13, "G": 13, "H": 24}.items():
-        ws2.column_dimensions[col].width = w
-    ws2.merge_cells("B2:H2")
-    ws2["B2"] = f"各問卷項目滿意度總覽　({PERIOD_TW_TIGHT})"
-    ws2["B2"].font = F(15, True, WHITE); ws2["B2"].fill = fill(EVA_GREEN); ws2["B2"].alignment = C
-    for r in ws2["B2:H2"]:
-        for cc in r: cc.fill = fill(EVA_GREEN)
+    ws2 = new_sheet("問卷項目總覽", EVA_MID, {"A": 3, "B": 18, "C": 12, "D": 12, "E": 13, "F": 13, "G": 13, "H": 24})
+    band(ws2, "B2:H2", f"各問卷項目滿意度總覽　({PERIOD_TW_TIGHT})", F(15, True, WHITE), EVA_GREEN, C)
     # 本頁專用篩選面板(右側 J/K 欄)；OV_P 套入各公式，最主要原因隨之連動(矩陣已含篩選)
     build_filter_panel_v(ws2, "問卷項目總覽", OV_DIMS, CRIT_OV, label_col=10, top_row=4)
     OV_P = sat_pairs(OV_DIMS, CRIT_OV)
-    heads = ["問卷項目", "平均分數", "回覆人數", "滿意占比(4-5)", "普通占比(3)", "待改善占比(≤3)", "最主要待改善原因"]
-    for j, h in enumerate(heads):
-        cell = ws2.cell(row=4, column=2 + j, value=h)
-        cell.font = F(10.5, True, WHITE); cell.fill = fill(EVA_MID); cell.alignment = C; cell.border = thin_box
+    for j, h in enumerate(("問卷項目", "平均分數", "回覆人數", "滿意占比(4-5)", "普通占比(3)", "待改善占比(≤3)", "最主要待改善原因")):
+        put(ws2, 4, 2 + j, h, F(10.5, True, WHITE), EVA_MID, C)
     for i, dim in enumerate(DIM_ORDER):
         r = 5 + i
-        a = ws2.cell(row=r, column=2, value=dim); a.font = F(11, True, EVA_GREEN); a.alignment = L
-        smean = f'=IF($D{r}<={MIN_N},"—",IFERROR(AVERAGEIFS({sat_col("M")},{sat_col("L")},$B{r},{OV_P}),"—"))'
-        cnt = f'=COUNTIFS({sat_col("L")},$B{r},{OV_P})'
-        ws2.cell(row=r, column=3, value=smean).number_format = "0.00"
-        ws2.cell(row=r, column=4, value=cnt).number_format = "#,##0"
-        ws2.cell(row=r, column=5,
-            value=f'=IFERROR(COUNTIFS({sat_col("L")},$B{r},{OV_P},{sat_col("M")},">=4")/$D{r},"—")').number_format = "0.0%"
-        ws2.cell(row=r, column=6,
-            value=f'=IFERROR(COUNTIFS({sat_col("L")},$B{r},{OV_P},{sat_col("M")},"=3")/$D{r},"—")').number_format = "0.0%"
-        ws2.cell(row=r, column=7,
-            value=f'=IFERROR(COUNTIFS({sat_col("L")},$B{r},{OV_P},{sat_col("M")},"<=3")/$D{r},"—")').number_format = "0.0%"
+        bg, n = EVA_LIGHT2 if i % 2 else WHITE, f'COUNTIFS({sat_col("L")},$B{r},{OV_P}'
+        put(ws2, r, 2, dim, F(11, True, EVA_GREEN), bg, L)
         # 最主要原因：該構面下原因次數最大者(取自隱藏矩陣，已隨本頁篩選連動)
-        gcol = GRID_COL[dim]
-        grid_rng = f"清單!${gcol}${G_REASON_LO}:${gcol}${G_REASON_HI}"
-        top_reason = (f'=IFERROR(INDEX({GRID_REASON_RNG},'
-                      f'MATCH(MAX({grid_rng}),{grid_rng},0)),"—")')
-        tr = ws2.cell(row=r, column=8, value=top_reason); tr.font = F(9.5); tr.alignment = L
-        for col in range(2, 9):
-            cell = ws2.cell(row=r, column=col); cell.border = thin_box
-            if cell.alignment is None or cell.alignment.horizontal is None:
-                cell.alignment = C
-            if col >= 3 and col != 8:
-                cell.alignment = Rr if col == 4 else C
-            cell.fill = fill(EVA_LIGHT2 if i % 2 else WHITE)
+        grid_rng = f"清單!${GRID_COL[dim]}${G_REASON_LO}:${GRID_COL[dim]}${G_REASON_HI}"
+        for col, v, fmt in ((3, f'=IF($D{r}<={MIN_N},"—",IFERROR(AVERAGEIFS({SCORE},{sat_col("L")},$B{r},{OV_P}),"—"))', "0.00"),
+                            (4, f"={n})", "#,##0"),
+                            *((c, f'=IFERROR({n},{SCORE},"{op}")/$D{r},"—")', "0.0%") for c, op in ((5, ">=4"), (6, "=3"), (7, "<=3")))):
+            put(ws2, r, col, v, None, bg, Rr if col == 4 else C, thin_box, fmt)
+        put(ws2, r, 8, f'=IFERROR(INDEX({GRID_REASON_RNG},MATCH(MAX({grid_rng}),{grid_rng},0)),"—")', F(9.5), bg, L)
     # 各構面平均分數：依該構面之目標值雙向著色(達標綠/未達標紅)
     for i, dim in enumerate(DIM_ORDER):
         r = 5 + i
-        if dim in SHEET_TGT["問卷項目總覽"]:
-            add_target_gradient(ws2, f"C{r}", f"C{r}", SHEET_TGT["問卷項目總覽"][dim], target_is_cell=True)
+        add_target_gradient(ws2, f"C{r}", f"C{r}", SHEET_TGT["問卷項目總覽"][dim])
     note2 = ws2.cell(row=5 + len(DIM_ORDER) + 1, column=2,
         value="說明：滿意占比＝評4或5分之比例；待改善占比＝評3分(含)以下之比例。「最主要待改善原因」取自該項目3分以下填答中提及最多者。")
     note2.font = F(8.5, False, GREY); ws2.merge_cells(f"B{5+len(DIM_ORDER)+1}:H{5+len(DIM_ORDER)+1}")
 
     # ============================ 7. 交叉分析 (卡別/艙等/機型 × 構面 平均分數) ============================
-    ws3 = wb.create_sheet("交叉分析")
-    ws3.sheet_properties.tabColor = EVA_MID
-    ws3.sheet_view.showGridLines = False
-    ws3.column_dimensions["A"].width = 3
-    ws3.column_dimensions["B"].width = 16
-    for col in ["C", "D", "E", "F", "G"]:
-        ws3.column_dimensions[col].width = 14
+    ws3 = new_sheet("交叉分析", EVA_MID, {"A": 3, "B": 16, "C": 14, "D": 14, "E": 14, "F": 14, "G": 14})
     # 本頁專用篩選面板(右側 I/J 欄)；非交叉軸的維度才放入篩選
     build_filter_panel_v(ws3, "交叉分析", CR_DIMS, CRIT_CR, label_col=9, top_row=4)
     CR_P = sat_pairs(CR_DIMS, CRIT_CR)
 
-    def cross_block(start_row, title, row_field_col, row_values, value_label="平均滿意度分數"):
-        ws3.merge_cells(f"B{start_row}:G{start_row}")
-        t = ws3[f"B{start_row}"]; t.value = title; t.font = F(13, True, WHITE)
-        t.fill = fill(EVA_GREEN); t.alignment = L
-        for r in ws3[f"B{start_row}:G{start_row}"]:
-            for cc in r: cc.fill = fill(EVA_GREEN)
+    def avg_formula(field_col, r, dim_ref, crit):
+        """列條件(B 欄)×服務項目的平均分數；回覆人數 <= MIN_N 顯示「—」。"""
+        cond = f'{sat_col(field_col)},$B{r},{sat_col("L")},{dim_ref},{crit}'
+        return f'=IF(COUNTIFS({cond})<={MIN_N},"—",IFERROR(AVERAGEIFS({SCORE},{cond}),"—"))'
+
+    def cross_block(start_row, title, row_field_col, row_values):
+        band(ws3, f"B{start_row}:G{start_row}", title, F(13, True, WHITE), EVA_GREEN, L)
         hr = start_row + 1
-        ws3.cell(row=hr, column=2, value="").border = thin_box
-        h0 = ws3.cell(row=hr, column=2, value=value_label); h0.font = F(10, True, WHITE)
-        h0.fill = fill(EVA_MID); h0.alignment = C; h0.border = thin_box
-        for j, dim in enumerate(DIM_ORDER):
-            cell = ws3.cell(row=hr, column=3 + j, value=dim)
-            cell.font = F(9.5, True, WHITE); cell.fill = fill(EVA_MID); cell.alignment = C; cell.border = thin_box
+        for j, h in enumerate(["平均滿意度分數"] + DIM_ORDER):
+            put(ws3, hr, 2 + j, h, F(9.5 if j else 10, True, WHITE), EVA_MID, C)
         for i, rv in enumerate(row_values):
-            r = hr + 1 + i
-            a = ws3.cell(row=r, column=2, value=rv); a.font = F(10.5, True, EVA_GREEN); a.alignment = L; a.border = thin_box
-            a.fill = fill(EVA_LIGHT2 if i % 2 else WHITE)
-            for j, dim in enumerate(DIM_ORDER):
-                col_letter = get_column_letter(3 + j)
-                _cnt = (f'COUNTIFS({sat_col(row_field_col)},$B{r},'
-                        f'{sat_col("L")},{col_letter}${hr},{CR_P})')
-                f_ = (f'=IF({_cnt}<={MIN_N},"—",'
-                      f'IFERROR(AVERAGEIFS({sat_col("M")},{sat_col(row_field_col)},$B{r},'
-                      f'{sat_col("L")},{col_letter}${hr},{CR_P}),"—"))')
-                cell = ws3.cell(row=r, column=3 + j, value=f_)
-                cell.font = F(10); cell.alignment = C; cell.number_format = "0.00"; cell.border = thin_box
-                cell.fill = fill(EVA_LIGHT2 if i % 2 else WHITE)
+            r, bg = hr + 1 + i, EVA_LIGHT2 if i % 2 else WHITE
+            put(ws3, r, 2, rv, F(10.5, True, EVA_GREEN), bg, L)
+            for j in range(len(DIM_ORDER)):
+                put(ws3, r, 3 + j, avg_formula(row_field_col, r, f"{get_column_letter(3 + j)}${hr}", CR_P), F(10), bg, C, thin_box, "0.00")
         last = hr + len(row_values)
         # 各構面欄(C..G)依該構面之目標值雙向著色(引用年度目標達成第三點，隨本頁年度篩選切換)
         for j, dim in enumerate(DIM_ORDER):
-            if dim in SHEET_TGT["交叉分析"]:
-                col = get_column_letter(3 + j)
-                add_target_gradient(ws3, f"{col}{hr+1}:{col}{last}", f"{col}{hr+1}",
-                                    SHEET_TGT["交叉分析"][dim], target_is_cell=True)
+            col = get_column_letter(3 + j)
+            add_target_gradient(ws3, f"{col}{hr+1}:{col}{last}", f"{col}{hr+1}",
+                                SHEET_TGT["交叉分析"][dim])
         return last + 2
 
     row = 2
-    row = cross_block(row, "會員卡別 × 服務項目　平均滿意度分數", "B",
-                      [v for v in LISTS["會員卡別"] if v != "全部"])
-    row = cross_block(row, "艙等 × 服務項目　平均滿意度分數", "H",
-                      [v for v in LISTS["艙等"] if v != "全部"])
-    row = cross_block(row, "機型 × 服務項目　平均滿意度分數", "G",
-                      [v for v in LISTS["機型"] if v != "全部"])
-    row = cross_block(row, "區域 × 服務項目　平均滿意度分數", "N",
-                      [v for v in LISTS["區域"] if v != "全部"])
+    for dim, col in (("會員卡別", "B"), ("艙等", "H"), ("機型", "G"), ("區域", "N")):
+        row = cross_block(row, f"{dim} × 服務項目　平均滿意度分數", col, LISTS[dim][1:])
     ws3.cell(row=row, column=2,
         value="色彩說明：綠色代表分數較高、紅色代表分數較低，可快速辨識相對弱項。「—」表示該組合無樣本。").font = F(8.5, False, GREY)
     ws3.merge_cells(f"B{row}:G{row}")
 
     # ============================ 8. 起飛城市排行 ============================
-    ws4 = wb.create_sheet("城市排行")
-    ws4.sheet_properties.tabColor = EVA_MID
-    ws4.sheet_view.showGridLines = False
-    ws4.column_dimensions["A"].width = 3
-    ws4.column_dimensions["B"].width = 11
-    ws4.column_dimensions["C"].width = 14   # 區域
-    ws4.column_dimensions["D"].width = 11   # 總回覆人數
-    for col in ["E", "F", "G", "H", "I"]:
-        ws4.column_dimensions[col].width = 13
-    ws4.merge_cells("B2:I2")
-    ws4["B2"] = "起飛城市 × 服務項目　平均滿意度分數排行　(含區域；可點欄位篩選/排序)"
-    ws4["B2"].font = F(14, True, WHITE); ws4["B2"].alignment = L
-    for r in ws4["B2:I2"]:
-        for cc in r: cc.fill = fill(EVA_GREEN)
-    heads4 = ["起飛城市", "區域", "總回覆人數"] + DIM_ORDER
-    for j, h in enumerate(heads4):
-        cell = ws4.cell(row=4, column=2 + j, value=h)
-        cell.font = F(9.5, True, WHITE); cell.fill = fill(EVA_MID); cell.alignment = C; cell.border = thin_box
+    ws4 = new_sheet("城市排行", EVA_MID, {"A": 3, "B": 11, "C": 14, "D": 11, "E": 13, "F": 13, "G": 13, "H": 13, "I": 13})
+    band(ws4, "B2:I2", "起飛城市 × 服務項目　平均滿意度分數排行　(含區域；可點欄位篩選/排序)", F(14, True, WHITE), EVA_GREEN, L)
+    for j, h in enumerate(["起飛城市", "區域", "總回覆人數"] + DIM_ORDER):
+        put(ws4, 4, 2 + j, h, F(9.5, True, WHITE), EVA_MID, C)
     # 本頁專用篩選面板(右側 K/L 欄)；城市為列軸，故篩選不含起飛城市(但含區域，可只看某區域內各站)
     build_filter_panel_v(ws4, "城市排行", CT_DIMS, CRIT_CT, label_col=11, top_row=4)
     CT_P = sat_pairs(CT_DIMS, CRIT_CT)
     cities = [v for v in LISTS["起飛城市"] if v != "全部"]
     for i, city in enumerate(cities):
-        r = 5 + i
-        a = ws4.cell(row=r, column=2, value=city); a.font = F(10, True, EVA_GREEN); a.alignment = C; a.border = thin_box
-        # 區域(靜態對應，依起飛城市)
-        rg = ws4.cell(row=r, column=3, value=CITY_TO_REGION.get(city, "其他"))
-        rg.font = F(9.5, True, EVA_MID); rg.alignment = C; rg.border = thin_box
-        tot = ws4.cell(row=r, column=4, value=f'=COUNTIFS({sat_col("I")},$B{r},{CT_P})')
-        tot.font = F(10); tot.alignment = Rr; tot.number_format = "#,##0"; tot.border = thin_box
-        for j, dim in enumerate(DIM_ORDER):
-            col_letter = get_column_letter(5 + j)
-            _cnt = (f'COUNTIFS({sat_col("I")},$B{r},'
-                    f'{sat_col("L")},{col_letter}$4,{CT_P})')
-            f_ = (f'=IF({_cnt}<={MIN_N},"—",'
-                  f'IFERROR(AVERAGEIFS({sat_col("M")},{sat_col("I")},$B{r},'
-                  f'{sat_col("L")},{col_letter}$4,{CT_P}),"—"))')
-            cell = ws4.cell(row=r, column=5 + j, value=f_)
-            cell.font = F(10); cell.alignment = C; cell.number_format = "0.00"; cell.border = thin_box
-        for col in range(2, 10):
-            ws4.cell(row=r, column=col).fill = fill(EVA_LIGHT2 if i % 2 else WHITE)
+        r, bg = 5 + i, EVA_LIGHT2 if i % 2 else WHITE
+        put(ws4, r, 2, city, F(10, True, EVA_GREEN), bg, C)
+        put(ws4, r, 3, CITY_TO_REGION.get(city, "其他"), F(9.5, True, EVA_MID), bg, C)   # 區域(靜態對應，依起飛城市)
+        put(ws4, r, 4, f'=COUNTIFS({sat_col("I")},$B{r},{CT_P})', F(10), bg, Rr, thin_box, "#,##0")
+        for j in range(len(DIM_ORDER)):
+            put(ws4, r, 5 + j, avg_formula("I", r, f"{get_column_letter(5 + j)}$4", CT_P), F(10), bg, C, thin_box, "0.00")
     last4 = 4 + len(cities)
     ws4.auto_filter.ref = f"B4:I{last4}"
     ws4.freeze_panes = "B5"
     # 各構面欄(E..I)依該構面之目標值雙向著色(引用年度目標達成第三點，隨本頁年度篩選切換)
     for j, dim in enumerate(DIM_ORDER):
-        if dim in SHEET_TGT["城市排行"]:
-            col = get_column_letter(5 + j)
-            add_target_gradient(ws4, f"{col}5:{col}{last4}", f"{col}5",
-                                SHEET_TGT["城市排行"][dim], target_is_cell=True)
+        col = get_column_letter(5 + j)
+        add_target_gradient(ws4, f"{col}5:{col}{last4}", f"{col}5",
+                            SHEET_TGT["城市排行"][dim])
     ws4.cell(row=last4 + 2, column=2,
         value="提示：點選標題列篩選箭頭可依任一項目或【區域】排序/篩選，快速找出各站、各區域表現相對較弱之服務環節。").font = F(8.5, False, GREY)
     ws4.merge_cells(f"B{last4+2}:I{last4+2}")
 
     # ============================ 9. 原因解析 (本頁可獨立篩選，全 29 項) ============================
-    ws5 = wb.create_sheet("原因解析")
-    ws5.sheet_properties.tabColor = EVA_ORANGE
-    ws5.sheet_view.showGridLines = False
-    ws5.column_dimensions["A"].width = 3
-    ws5.column_dimensions["B"].width = 6
-    ws5.column_dimensions["D"].width = 12
-    ws5.column_dimensions["E"].width = 12
-    ws5.merge_cells("B2:E2")
-    ws5["B2"] = "三分(含)以下　待改善原因完整解析"
-    ws5["B2"].font = F(15, True, WHITE); ws5["B2"].alignment = L
-    for r in ws5["B2:E2"]:
-        for cc in r: cc.fill = fill(EVA_GREEN)
-    ws5.merge_cells("B3:E3")
-    ws5["B3"] = "※ 本頁可用右側【篩選條件】單獨篩選(含起飛城市、搭機年度/月份、滿意度項目等)；統計範圍即時連動，與互動查詢分頁互不影響。"
-    ws5["B3"].font = F(9, False, GREY); ws5["B3"].alignment = L; ws5["B3"].fill = fill(EVA_LIGHT2)
-    for r in ws5["B3:E3"]:
-        for cc in r: cc.fill = fill(EVA_LIGHT2)
-    heads5 = ["排名", "待改善原因", "提及次數", "占全部比"]
-    for j, h in enumerate(heads5):
-        cell = ws5.cell(row=5, column=2 + j, value=h)
-        cell.font = F(10.5, True, WHITE); cell.fill = fill(EVA_MID); cell.alignment = C; cell.border = thin_box
+    ws5 = new_sheet("原因解析", EVA_ORANGE, {"A": 3, "B": 6, "D": 12, "E": 12})
+    band(ws5, "B2:E2", "三分(含)以下　待改善原因完整解析", F(15, True, WHITE), EVA_GREEN, L)
+    band(ws5, "B3:E3", "※ 本頁可用右側【篩選條件】單獨篩選(含起飛城市、搭機年度/月份、滿意度項目等)；統計範圍即時連動，與互動查詢分頁互不影響。",
+         F(9, False, GREY), EVA_LIGHT2, L)
+    for j, h in enumerate(("排名", "待改善原因", "提及次數", "占全部比")):
+        put(ws5, 5, 2 + j, h, F(10.5, True, WHITE), EVA_MID, C)
     # 本頁專用篩選面板(右側 G/H 欄，全 11 維度)
     build_filter_panel_v(ws5, "原因解析", RS_DIMS, CRIT_RS, label_col=7, top_row=4)
     RS_RP = rsn_pairs(RS_DIMS, CRIT_RS)
-    # 本頁專用隱藏計算區(原因動態次數，隨本頁篩選連動)放在 N/O/P 欄
-    for _c in ("N", "O", "P"):
-        ws5.column_dimensions[_c].hidden = True
-    rs_calc_start = 6
-    for i, name in enumerate(REASON_LIST):
-        rr = rs_calc_start + i
-        ws5[f"N{rr}"] = name
-        ws5[f"O{rr}"] = f"=COUNTIFS({rsn_col('Q')},$N{rr},{RS_RP})"
-        ws5[f"O{rr}"].number_format = "#,##0"
-        ws5[f"P{rr}"] = f"=O{rr}+ROW()/100000"
-    rs_calc_end = rs_calc_start + len(REASON_LIST) - 1
-    NRNG2 = f"原因解析!$N${rs_calc_start}:$N${rs_calc_end}"
-    ORNG2 = f"原因解析!$O${rs_calc_start}:$O${rs_calc_end}"
-    PRNG2 = f"原因解析!$P${rs_calc_start}:$P${rs_calc_end}"
-    total_mention = f"SUM({ORNG2})"
+    ORNG2, ranked = reason_calc(ws5, lambda c: f"COUNTIFS({c},{RS_RP})")
     for k in range(1, len(REASON_LIST) + 1):
-        r = 5 + k
-        rank = ws5.cell(row=r, column=2, value=k); rank.font = F(10, True, EVA_GREEN); rank.alignment = C; rank.border = thin_box
-        nm = ws5.cell(row=r, column=3,
-            value=f'=IFERROR(INDEX({NRNG2},MATCH(LARGE({PRNG2},{k}),{PRNG2},0)),"—")')
-        nm.font = F(10); nm.alignment = L; nm.border = thin_box
-        cnt = ws5.cell(row=r, column=4,
-            value=f'=IFERROR(INDEX({ORNG2},MATCH(LARGE({PRNG2},{k}),{PRNG2},0)),"—")')
-        cnt.font = F(10, True, EVA_ORANGE); cnt.alignment = Rr; cnt.number_format = "#,##0"; cnt.border = thin_box
-        pct = ws5.cell(row=r, column=5,
-            value=f'=IFERROR(D{r}/{total_mention},"—")')
-        pct.font = F(10); pct.alignment = Rr; pct.number_format = "0.0%"; pct.border = thin_box
-        for col in range(2, 6):
-            ws5.cell(row=r, column=col).fill = fill(EVA_LIGHT2 if k % 2 == 0 else WHITE)
+        r, bg = 5 + k, EVA_LIGHT2 if k % 2 == 0 else WHITE
+        name_f, count_f = ranked(k)
+        put(ws5, r, 2, k, F(10, True, EVA_GREEN), bg, C)
+        put(ws5, r, 3, name_f, F(10), bg, L)
+        put(ws5, r, 4, count_f, F(10, True, EVA_ORANGE), bg, Rr, thin_box, "#,##0")
+        put(ws5, r, 5, f'=IFERROR(D{r}/SUM({ORNG2}),"—")', F(10), bg, Rr, thin_box, "0.0%")
     last5 = 5 + len(REASON_LIST)
     # 合計
     tr = last5 + 1
-    ws5.cell(row=tr, column=3, value="合計").font = F(10, True)
-    ws5.cell(row=tr, column=3).alignment = Rr; ws5.cell(row=tr, column=3).border = thin_box
-    ws5.cell(row=tr, column=3).fill = fill(EVA_LIGHT)
-    tc = ws5.cell(row=tr, column=4, value=f"=SUM(D6:D{last5})"); tc.font = F(10, True); tc.alignment = Rr
-    tc.number_format = "#,##0"; tc.border = thin_box; tc.fill = fill(EVA_LIGHT)
-    ws5.cell(row=tr, column=5, value="100.0%").font = F(10, True); ws5.cell(row=tr, column=5).alignment = Rr
-    ws5.cell(row=tr, column=5).number_format = "0.0%"; ws5.cell(row=tr, column=5).border = thin_box
-    ws5.cell(row=tr, column=5).fill = fill(EVA_LIGHT)
+    put(ws5, tr, 3, "合計", F(10, True), EVA_LIGHT, Rr)
+    put(ws5, tr, 4, f"=SUM(D6:D{last5})", F(10, True), EVA_LIGHT, Rr, thin_box, "#,##0")
+    put(ws5, tr, 5, "100.0%", F(10, True), EVA_LIGHT, Rr, thin_box, "0.0%")
     ws5.conditional_formatting.add(f"D6:D{last5}",
         DataBarRule(start_type="num", start_value=0, end_type="max", color=EVA_ORANGE, showValue=True))
 
@@ -2457,96 +2268,53 @@ def main():
     # 計算方式：滿意度平均 = Σ(分數ᵢ × 人數ᵢ) / Σ人數ᵢ。本資料每列為一筆評分(人數=1)，
     # 故等同 Σ加權分子(分數) / Σ回覆人數(筆數)，以 SUMIFS/COUNTIFS 明確呈現；
     # 回覆人數 <= 5 不列計平均(顯示「—」)，惟回覆人數一律照實顯示。
-    wsY = wb.create_sheet("年度目標達成")
-    wsY.sheet_properties.tabColor = EVA_GOLD
-    wsY.sheet_view.showGridLines = False
-    wsY.column_dimensions["A"].width = 3
-    wsY.column_dimensions["B"].width = 9
-    for j in range(len(YEAR_ITEMS)):
-        wsY.column_dimensions[get_column_letter(3 + j)].width = 15
     NI = len(YEAR_ITEMS)
     last_col = get_column_letter(2 + NI)
+    wsY = new_sheet("年度目標達成", EVA_GOLD, {"A": 3, "B": 9, **{get_column_letter(3 + j): 15 for j in range(NI)}})
 
-    def _y_band(rrow, text, sub=None):
-        wsY.merge_cells(f"B{rrow}:{last_col}{rrow}")
-        c = wsY[f"B{rrow}"]; c.value = text; c.font = F(13, True, WHITE); c.alignment = L
-        for rr in wsY[f"B{rrow}:{last_col}{rrow}"]:
-            for cc in rr: cc.fill = fill(EVA_GREEN)
+    def _y_band(rrow, text):
+        band(wsY, f"B{rrow}:{last_col}{rrow}", text, F(13, True, WHITE), EVA_GREEN, L)
 
     def _y_header(hr):
-        h0 = wsY.cell(row=hr, column=2, value="年度"); h0.font = F(10, True, WHITE)
-        h0.fill = fill(EVA_MID); h0.alignment = C; h0.border = thin_box
-        for j, (nm, _cs) in enumerate(YEAR_ITEMS):
-            cell = wsY.cell(row=hr, column=3 + j, value=nm)
-            cell.font = F(9, True, WHITE); cell.fill = fill(EVA_MID); cell.alignment = C; cell.border = thin_box
+        for j, h in enumerate(["年度"] + [nm for nm, _cs in YEAR_ITEMS]):
+            put(wsY, hr, 2 + j, h, F(9 if j else 10, True, WHITE), EVA_MID, C)
 
     # 標題
-    wsY.merge_cells(f"B2:{last_col}2")
-    wsY["B2"] = f"各年度服務項目滿意度　目標達成總覽　({PERIOD_TW_TIGHT})"
-    wsY["B2"].font = F(15, True, WHITE); wsY["B2"].alignment = C
-    for rr in wsY[f"B2:{last_col}2"]:
-        for cc in rr: cc.fill = fill(EVA_GREEN)
-    wsY.merge_cells(f"B3:{last_col}3")
-    wsY["B3"] = ("※ 平均 = Σ(分數×人數)/Σ人數(本資料每筆人數=1，以 SUMIFS/COUNTIFS 加權呈現)；"
-                 "回覆人數 ≤ 5 不列計平均(顯示「—」)；2026 起新增合併項目；達標綠/未達標紅。")
-    wsY["B3"].font = F(9, False, GREY); wsY["B3"].alignment = L; wsY["B3"].fill = fill(EVA_LIGHT2)
-    for rr in wsY[f"B3:{last_col}3"]:
-        for cc in rr: cc.fill = fill(EVA_LIGHT2)
+    band(wsY, f"B2:{last_col}2", f"各年度服務項目滿意度　目標達成總覽　({PERIOD_TW_TIGHT})", F(15, True, WHITE), EVA_GREEN, C)
+    band(wsY, f"B3:{last_col}3", ("※ 平均 = Σ(分數×人數)/Σ人數(本資料每筆人數=1，以 SUMIFS/COUNTIFS 加權呈現)；"
+                                  "回覆人數 ≤ 5 不列計平均(顯示「—」)；2026 起新增合併項目；達標綠/未達標紅。"),
+         F(9, False, GREY), EVA_LIGHT2, L)
 
     # 區段列位(沿用前段提前計算之常數，確保其他頁籤引用之目標值儲存格位置一致)
     SC_HR, SC_R0 = _Y_SC_HR, _Y_SC_R0      # 平均分數：表頭列、資料首列
     CN_HR, CN_R0 = _Y_CN_HR, _Y_CN_R0      # 回覆人數
     TG_HR, TG_R0 = _Y_TG_HR, _Y_TG_R0      # 目標值
 
-    # ---- 區段一：平均滿意度分數(加權，含合併項目，n<=5 -> 「—」) ----
-    _y_band(SC_HR - 1, "一、平均滿意度分數（加權；回覆人數 ≤ 5 顯示「—」）")
-    _y_header(SC_HR)
-    for yi, yr in enumerate(YEAR_ROWS):
-        r = SC_R0 + yi
-        yb = wsY.cell(row=r, column=2, value=yr); yb.font = F(11, True, EVA_GREEN); yb.alignment = C; yb.border = thin_box
-        yb.fill = fill(EVA_LIGHT2 if yi % 2 else WHITE)
-        for j, (nm, cs) in enumerate(YEAR_ITEMS):
-            denom = "+".join(f'COUNTIFS({sat_col("L")},"{c}",{sat_col("D")},$B{r})' for c in cs)
-            num   = "+".join(f'SUMIFS({sat_col("M")},{sat_col("L")},"{c}",{sat_col("D")},$B{r})' for c in cs)
-            f_ = f'=IF(({denom})<={MIN_N},"—",IFERROR(({num})/({denom}),"—"))'
-            cell = wsY.cell(row=r, column=3 + j, value=f_)
-            cell.font = F(10.5, True); cell.alignment = C; cell.number_format = "0.00"; cell.border = thin_box
-            cell.fill = fill(EVA_LIGHT2 if yi % 2 else WHITE)
+    def _y_section(hr, r0, title, value, font, fmt, bg=None):
+        _y_band(hr - 1, title)
+        _y_header(hr)
+        for yi, yr in enumerate(YEAR_ROWS):
+            zebra = EVA_LIGHT2 if yi % 2 else WHITE
+            put(wsY, r0 + yi, 2, yr, F(11, True, EVA_GREEN), zebra, C)
+            for j, (_nm, cs) in enumerate(YEAR_ITEMS):
+                put(wsY, r0 + yi, 3 + j, value(r0 + yi, yr, j, cs), font, bg or zebra, C, thin_box, fmt)
+
+    def _y_sum(cs, r, fn):
+        return "+".join(f'{fn}{sat_col("L")},"{c}",{sat_col("D")},$B{r})' for c in cs)
+
+    def _y_avg(r, _yr, _j, cs):
+        n = _y_sum(cs, r, "COUNTIFS(")
+        return f'=IF(({n})<={MIN_N},"—",IFERROR(({_y_sum(cs, r, f"SUMIFS({SCORE},")})/({n}),"—"))'
+    _y_section(SC_HR, SC_R0, "一、平均滿意度分數（加權；回覆人數 ≤ 5 顯示「—」）", _y_avg, F(10.5, True), "0.00")
     SC_RN = SC_R0 + len(YEAR_ROWS) - 1
-
-    # ---- 區段二：回覆人數(即使 n<=5 仍照實顯示) ----
-    _y_band(CN_HR - 1, "二、回覆人數（資料照實顯示；供判讀樣本是否足夠）")
-    _y_header(CN_HR)
-    for yi, yr in enumerate(YEAR_ROWS):
-        r = CN_R0 + yi
-        yb = wsY.cell(row=r, column=2, value=yr); yb.font = F(11, True, EVA_GREEN); yb.alignment = C; yb.border = thin_box
-        yb.fill = fill(EVA_LIGHT2 if yi % 2 else WHITE)
-        for j, (nm, cs) in enumerate(YEAR_ITEMS):
-            denom = "+".join(f'COUNTIFS({sat_col("L")},"{c}",{sat_col("D")},$B{r})' for c in cs)
-            cell = wsY.cell(row=r, column=3 + j, value=f"=({denom})")
-            cell.font = F(10); cell.alignment = C; cell.number_format = "#,##0"; cell.border = thin_box
-            cell.fill = fill(EVA_LIGHT2 if yi % 2 else WHITE)
-
-    # ---- 區段三：目標值(可自行編修；空白=不設目標) ----
-    _y_band(TG_HR - 1, "三、目標值（可自行編修；達標綠、未達標紅之比對基準）")
-    _y_header(TG_HR)
-    for yi, yr in enumerate(YEAR_ROWS):
-        r = TG_R0 + yi
-        yb = wsY.cell(row=r, column=2, value=yr); yb.font = F(11, True, EVA_GREEN); yb.alignment = C; yb.border = thin_box
-        yb.fill = fill(EVA_LIGHT2 if yi % 2 else WHITE)
-        tgs = targets_for(yr, _target_table)
-        for j in range(NI):
-            cell = wsY.cell(row=r, column=3 + j, value=tgs[j])
-            cell.font = F(10.5, True, EVA_GOLD); cell.alignment = C; cell.number_format = "0.00"; cell.border = thin_box
-            cell.fill = fill(INPUT_FILL)   # 黃底=可編修
+    _y_section(CN_HR, CN_R0, "二、回覆人數（資料照實顯示；供判讀樣本是否足夠）",
+               lambda r, _yr, _j, cs: f'=({_y_sum(cs, r, "COUNTIFS(")})', F(10), "#,##0")
+    _y_section(TG_HR, TG_R0, "三、目標值（可自行編修；達標綠、未達標紅之比對基準）",
+               lambda _r, yr, j, _cs: targets_for(yr, _target_table)[j], F(10.5, True, EVA_GOLD), "0.00", INPUT_FILL)
 
     # ---- 區段四：合併項目對照(增列清單) ----
     LG_HR = TG_R0 + len(YEAR_ROWS) + 2
-    wsY.merge_cells(f"B{LG_HR}:{last_col}{LG_HR}")
-    lg = wsY[f"B{LG_HR}"]; lg.value = "四、2026 新增合併項目對照（清單）"; lg.font = F(11, True, EVA_GREEN)
-    lg.fill = fill(EVA_LIGHT); lg.alignment = L
-    for rr in wsY[f"B{LG_HR}:{last_col}{LG_HR}"]:
-        for cc in rr: cc.fill = fill(EVA_LIGHT)
+    band(wsY, f"B{LG_HR}:{last_col}{LG_HR}", "四、2026 新增合併項目對照（清單）", F(11, True, EVA_GREEN), EVA_LIGHT, L)
     merged = [(nm, cs) for nm, cs in YEAR_ITEMS if len(cs) > 1]
     for mi, (nm, cs) in enumerate(merged):
         r = LG_HR + 1 + mi
@@ -2558,27 +2326,7 @@ def main():
     # 雙向漸層：達標(≥目標)由淺到深【綠】，越高越綠；未達標(<目標)由淺到深【紅】，越低越紅。
     # 不使用黃色等中間色；以「分數−目標」之差距分段，stopIfTrue 由最極端往回判定。
     # ISNUMBER 排除「—」(樣本不足)；目標<>"" 排除未設目標之項目(如 2024/2025 合併項目) → 皆不著色。
-    score_rng = f"C{SC_R0}:{last_col}{SC_RN}"
-    _DARK_FONT = "FFFFFF"
-    # (差距下限, 底色, 字色)；綠：由深到淺，紅：由淺到深
-    GREEN_BANDS = [(0.20, "1B7E3F", _DARK_FONT), (0.10, "4CAE6A", "06402B"),
-                   (0.03, "86CF9C", "06402B"), (0.00, "CDEBD6", "06402B")]
-    RED_BANDS   = [(-0.03, "F7D6D4", "7A1B17"), (-0.10, "ED9C97", "7A1B17"),
-                   (-0.20, "DE6A63", _DARK_FONT), (None,  "B5261E", _DARK_FONT)]
-    def _grad_rule(cond, bg, fg):
-        return FormulaRule(formula=[cond],
-                           fill=PatternFill(start_color=bg, end_color=bg, fill_type="solid"),
-                           font=Font(name=FN, color=fg, bold=True), stopIfTrue=True)
-    _guard = f'ISNUMBER(C{SC_R0}),C{TG_R0}<>""'
-    # 綠(達標)：差距 >= 門檻，由深(0.20)到淺(0.00)
-    for thr, bg, fg in GREEN_BANDS:
-        wsY.conditional_formatting.add(score_rng, _grad_rule(
-            f'AND({_guard},C{SC_R0}-C{TG_R0}>={thr})', bg, fg))
-    # 紅(未達標)：由淺(>= -0.03)到深；最後一段為其餘(catch-all，最深)
-    for thr, bg, fg in RED_BANDS:
-        cond = (f'AND({_guard},C{SC_R0}-C{TG_R0}>={thr})' if thr is not None
-                else f'AND({_guard},C{SC_R0}<C{TG_R0})')
-        wsY.conditional_formatting.add(score_rng, _grad_rule(cond, bg, fg))
+    add_target_gradient(wsY, f"C{SC_R0}:{last_col}{SC_RN}", f"C{SC_R0}", f"C{TG_R0}")
     wsY.cell(row=LG_HR + len(merged) + 2, column=2,
         value="提示：上表「平均分數」依「目標值」雙向漸層著色——達標(≥目標)綠、越高越深綠；"
               "未達標(<目標)紅、越低越深紅；無中間色(不出現黃色)。目標留空或樣本不足(「—」)者不著色，"
@@ -2586,44 +2334,27 @@ def main():
     wsY.merge_cells(f"B{LG_HR + len(merged) + 2}:{last_col}{LG_HR + len(merged) + 2}")
 
     # ============================ 10. 使用說明 / 封面 ============================
-    ws0 = wb.create_sheet("使用說明", 0)
-    ws0.sheet_properties.tabColor = EVA_GOLD
-    ws0.sheet_view.showGridLines = False
-    ws0.column_dimensions["A"].width = 3
-    ws0.column_dimensions["B"].width = 22
-    ws0.column_dimensions["C"].width = 60
-    ws0.column_dimensions["D"].width = 22
-    ws0.merge_cells("B2:D3")
-    ws0["B2"] = "長榮航空　旅客滿意度互動分析報告"
-    ws0["B2"].font = F(20, True, WHITE); ws0["B2"].alignment = C
-    for r in ws0["B2:D3"]:
-        for cc in r: cc.fill = fill(EVA_GREEN)
-    ws0.merge_cells("B4:D4")
-    ws0["B4"] = f"資料期間：{PERIOD_TW}　│　運務管理部 客運運務課 (OMD/PMS)"
-    ws0["B4"].font = F(11, True, WHITE); ws0["B4"].alignment = C
-    for r in ws0["B4:D4"]:
-        for cc in r: cc.fill = fill(EVA_MID)
+    ws0 = new_sheet("使用說明", EVA_GOLD, {"A": 3, "B": 22, "C": 60, "D": 22}, 0)
+    band(ws0, "B2:D3", "長榮航空　旅客滿意度互動分析報告", F(20, True, WHITE), EVA_GREEN, C)
+    band(ws0, "B4:D4", f"資料期間：{PERIOD_TW}　│　運務管理部 客運運務課 (OMD/PMS)", F(11, True, WHITE), EVA_MID, C)
 
-    def section(r, title):
-        ws0.merge_cells(f"B{r}:D{r}")
-        c = ws0[f"B{r}"]; c.value = title; c.font = F(12, True, EVA_GREEN); c.fill = fill(EVA_LIGHT); c.alignment = L
-        for rr in ws0[f"B{r}:D{r}"]:
-            for cc in rr: cc.fill = fill(EVA_LIGHT)
-        return r + 1
+    def section(r, title, rows, key_font, size, merge=False):
+        band(ws0, f"B{r}:D{r}", title, F(12, True, EVA_GREEN), EVA_LIGHT, L)
+        if merge:
+            _pair(r := r + 1, "類別", "代碼說明", F(10.5, True, WHITE), F(10.5, True, WHITE), EVA_MID, EVA_MID, C, True)
+        for r, (k, v) in enumerate(rows, r + 1):
+            _pair(r, k, v, key_font, F(size), EVA_LIGHT2, None, L, merge)
+        return r + 2
+
+    def _pair(r, k, v, kf, vf, kbg, vbg, align, merge):
+        if merge: ws0.merge_cells(f"C{r}:D{r}")
+        put(ws0, r, 2, k, kf, kbg, align)
+        put(ws0, r, 3, v, vf, vbg, align)
+        ws0.cell(row=r, column=4).border = thin_box
+        if vbg: ws0.cell(row=r, column=4).fill = fill(vbg)
 
     r = 6
-    r = section(r, "一、資料概況")
-    overview = overview_rows(sat, n_rsn, df1["問卷編號"].nunique(), PERIOD_TW)
-    for k, v in overview:
-        ws0.cell(row=r, column=2, value=k).font = F(10.5, True)
-        ws0.cell(row=r, column=2).fill = fill(EVA_LIGHT2); ws0.cell(row=r, column=2).border = thin_box
-        ws0.cell(row=r, column=2).alignment = L
-        cv = ws0.cell(row=r, column=3, value=v); cv.font = F(10.5); cv.alignment = L; cv.border = thin_box
-        ws0.cell(row=r, column=4).border = thin_box
-        r += 1
-
-    r += 1
-    r = section(r, "二、各分頁說明")
+    r = section(r, "一、資料概況", overview_rows(sat, n_rsn, df1["問卷編號"].nunique(), PERIOD_TW), F(10.5, True), 10.5)
     sheets_desc = [
         ("互動查詢", "★主要工具：左側下拉選單篩選，右側即時顯示平均分數、達標狀態、回覆筆數、滿意占比、分數分布與待改善原因TOP10。"),
         ("年度目標達成", "各年度×服務項目加權平均(Σ分數/Σ人數)，回覆人數≤5不列計；含2026合併項目(臨櫃報到+登機、貴賓室服務)；達標綠/未達標紅。"),
@@ -2633,23 +2364,7 @@ def main():
         ("原因解析", "3分以下待改善原因完整29項排名；右側可用本頁專屬篩選(含起飛城市、搭機年度/月份、滿意度項目等)，與互動查詢互不影響。"),
         ("滿意度明細 / 原因明細", "原始整理後資料(公式來源)，可自行樞紐分析；請勿刪除以免公式失效。"),
     ]
-    for k, v in sheets_desc:
-        ws0.cell(row=r, column=2, value=k).font = F(10.5, True, EVA_MID)
-        ws0.cell(row=r, column=2).alignment = L; ws0.cell(row=r, column=2).border = thin_box
-        ws0.cell(row=r, column=2).fill = fill(EVA_LIGHT2)
-        cv = ws0.cell(row=r, column=3, value=v); cv.font = F(10); cv.alignment = L; cv.border = thin_box
-        ws0.cell(row=r, column=4).border = thin_box
-        r += 1
-
-    r += 1
-    r = section(r, "三、代碼對照")
-    ws0.cell(row=r, column=2, value="類別").font = F(10.5, True, WHITE)
-    ws0.cell(row=r, column=2).fill = fill(EVA_MID); ws0.cell(row=r, column=2).alignment = C; ws0.cell(row=r, column=2).border = thin_box
-    ws0.merge_cells(f"C{r}:D{r}")
-    ws0.cell(row=r, column=3, value="代碼說明").font = F(10.5, True, WHITE)
-    ws0.cell(row=r, column=3).fill = fill(EVA_MID); ws0.cell(row=r, column=3).alignment = C; ws0.cell(row=r, column=3).border = thin_box
-    ws0.cell(row=r, column=4).fill = fill(EVA_MID); ws0.cell(row=r, column=4).border = thin_box
-    r += 1
+    r = section(r, "二、各分頁說明", sheets_desc, F(10.5, True, EVA_MID), 10)
     codes = [
         ("艙等", "商務艙(C)、豪華經濟艙(K)、經濟艙(Y)"),
         ("區域(依起飛城市)", "東北亞=日韓各站；東南亞=泰越星馬菲印柬等站；歐洲/澳洲=AMS/CDG/LHR/MUC/MXP/VIE/BNE；"
@@ -2659,26 +2374,16 @@ def main():
         ("填答來源", "EDM(電子報問卷)、Website(官網問卷)"),
         ("分數", "1=非常不滿意，2=不滿意，3=普通，4=滿意，5=非常滿意"),
     ]
-    for k, v in codes:
-        ws0.cell(row=r, column=2, value=k).font = F(10.5, True)
-        ws0.cell(row=r, column=2).alignment = L; ws0.cell(row=r, column=2).fill = fill(EVA_LIGHT2); ws0.cell(row=r, column=2).border = thin_box
-        ws0.merge_cells(f"C{r}:D{r}")
-        cv = ws0.cell(row=r, column=3, value=v); cv.font = F(9.5); cv.alignment = L; cv.border = thin_box
-        ws0.cell(row=r, column=4).border = thin_box
-        r += 1
+    r = section(r, "三、代碼對照", codes, F(10.5, True), 9.5, True) - 1
     ws0.cell(row=r + 1, column=2,
         value="製表：本檔由 Python 自動產生，每月更換來源檔即可重跑。如需新增維度或指標歡迎再提出。").font = F(8.5, False, GREY)
     ws0.merge_cells(f"B{r+1}:D{r+1}")
 
     # 分頁順序
     # 移除 openpyxl 預設殘留的空白分頁「Sheet」(若存在且未使用)
-    if "Sheet" in wb.sheetnames:
-        try:
-            del wb["Sheet"]
-        except Exception:
-            pass
+    del wb["Sheet"]
     order = ["使用說明", "互動查詢", "年度目標達成", "問卷項目總覽", "交叉分析", "城市排行", "原因解析", "滿意度明細", "原因明細", "清單", "目標參照"]
-    wb._sheets.sort(key=lambda s: order.index(s.title) if s.title in order else 99)
+    wb._sheets.sort(key=lambda s: order.index(s.title))
 
     setup_month_ranges(wb, _month_cells)
     fit_columns(wb, REASON_LIST, sat, rsn)
