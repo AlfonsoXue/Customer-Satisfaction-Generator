@@ -55,10 +55,6 @@ def test_any_monthly_split_equals_one_full_build(tmp_path_factory, months):
     for f in files[1:]:
         log = kit.run_engine(f, d / "upd.xlsx", "DATA_ONLY")
     a, b = structure(d / "full.xlsx"), structure(d / "upd.xlsx")
-    if any(s["key"]["搭機年度"] == 2025 and s["key"]["填答來源"] == "Website" for g in groups for s in g):
-        for s in (a, b):                                     # 份數差異為已知問題，見 test_known_issues
-            s["資料概況"].pop("問卷回覆份數")
-            s["標題"].pop("互動查詢!A4")
     grown = a["清單頁"]["T"] != b["清單頁"]["T"]                  # 出現新原因：原因次數矩陣(T~Y)維持原樣，但必須提示重建
     assert grown == ("出現新的待改善原因" in log)
     if grown:

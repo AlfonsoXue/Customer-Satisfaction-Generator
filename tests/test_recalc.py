@@ -136,7 +136,9 @@ def check(wb, sel, has, sat, rsn, targets):
                         ("F", share(x, lambda v: v == 3)), ("G", share(x, lambda v: v <= 3))):
             eq(f"總覽 {face} {c}", page[f"{c}{i}"].value, want)
         why = r[r["項目"] == face]["原因"].value_counts()
-        if len(why):                             # 完全沒有原因時的顯示見 test_known_issues
+        if not len(why):
+            eq(f"總覽 {face} 無原因", page[f"H{i}"].value, "—")
+        else:
             eq(f"總覽 {face} 主因次數", int(why.get(page[f"H{i}"].value, 0)), int(why.max()))
     # ---- 交叉分析 ----
     page = wb["交叉分析"]

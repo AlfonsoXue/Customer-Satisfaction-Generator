@@ -90,11 +90,7 @@ def test_ordinary_files_use_the_fast_path(both, tmp_path):
 def test_random_nasty_values(both, tmp_path, seed):
     a = dirty(tmp_path / "a.xlsx", random_surveys(1, 25, seed), seed)
     b = dirty(tmp_path / "b.xlsx", random_surveys(50, 25, seed, months=(6,)), seed + 1)
-    try:
-        old = both([a], "full")
-        both([b], "upd", "DATA_ONLY", old)
-    except TypeError as e:                                      # 既有錯誤：見 test_known_issues.py
-        assert "'<' not supported" in str(e)
+    both([b], "upd", "DATA_ONLY", both([a], "full"))
 
 
 @pytest.mark.parametrize("details", [[1, True, "1", 2, "2", False, 0, "x"], ["  ", "\u3000", "x"], [dt.date(2026, 5, 1), dt.time(3), "x"]],
