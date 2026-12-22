@@ -9,7 +9,7 @@ EVA Air Passenger Satisfaction Dashboard — Desktop UI
   • 可用 PyInstaller 打包成「單機免安裝」執行檔(.exe)，附 build_exe.bat。
 
 本檔與 build_dashboard.py 需放在同一資料夾(打包時一併納入)。
-GUI 以 in-process 方式呼叫 build_dashboard.main()，因此打包後的電腦【免裝 Python】。
+GUI 以獨立的背景程序執行 build_dashboard，打包後的電腦【免裝 Python】。
 """
 import json
 import os
@@ -17,7 +17,7 @@ import sys
 
 APP_TITLE = "旅客滿意度互動儀表板產生器"
 APP_SUBTITLE = "EVA AIR  Passenger Satisfaction Interactive Dashboard Builder"
-APP_VER = "v3.2"
+APP_VER = "v3.3"
 APP_DATE = "2026-12-22"       # 最後更新日；發布新版時與 APP_VER 一併更新
 APP_DEPT = "運航管理部客運運務課"
 
@@ -417,75 +417,53 @@ def file_info(path):
     return {"name": os.path.basename(p), "size": st.st_size, "mtime": st.st_mtime, "path": p}
 
 
-class _StdoutTee:
-    """把 build_dashboard 的 print 即時導向回呼(供 GUI log 顯示)。"""
-    def __init__(self, cb):
-        self.cb = cb
-    def write(self, s):
-        if s:
-            self.cb(s)
-    def flush(self):
-        pass
-
-
 def run_build(input_files, output_file, update_mode, clean="auto", clean_opts=None, log_cb=lambda s: None,
-              targets=None):
-    """以 in-process 方式呼叫建表引擎 build_dashboard.main()。
-    直接把使用者自選的輸入檔(清單)與匯出路徑透過環境變數傳入，全程不建立任何資料夾。
-    clean：清理模式 'auto'(自動偵測，僅浮水印/標題非首列才清理)、'force'(一律清理)、'off'(不清理)；
-           亦相容舊式布林值(True→force、False→off)。
-    clean_opts: {'keep': '14 16 17 18 26', 'header': '3', 'qcol': '題號', 'subitems': bool, 'password': str}
-    password(人事代號)若有提供，引擎會先用它解鎖受密碼保護的檔案再讀取。
-    targets：自訂目標值 {年度: [各項目目標值]}(順序同引擎 YEAR_ITEMS；未列出的年度不變)；None=使用引擎預設。"""
-    # 正規化清理模式(相容舊布林)
-    if clean is True:
-        clean_mode = "force"
-    elif clean is False:
-        clean_mode = "off"
-    else:
-        clean_mode = str(clean).strip().lower()
-        if clean_mode not in ("auto", "force", "off"):
-            clean_mode = "auto"
-    os.environ["EVA_INPUT_FILES"] = os.pathsep.join(os.path.abspath(p) for p in input_files)
-    os.environ["EVA_OUTPUT_FILE"] = os.path.abspath(output_file)
-    os.environ["EVA_UPDATE_MODE"] = update_mode
-    os.environ["EVA_CLEAN"] = {"auto": "auto", "force": "1", "off": "0"}[clean_mode]
+              targets=None, progress_cb=lambda ratio, stage: None):
+    """在獨立程序中執行建表引擎，等待完成；失敗時丟出 RuntimeError。全程不佔用介面，畫面可持續更新。
+    clean：清理模式 'auto'(自動偵測)、'force'(一律清理)、'off'(不清理)。
+    clean_opts: {'keep', 'header', 'qcol', 'subitems', 'password', 'save', 'savedir'}
+    targets：自訂目標值 {年度: [各項目目標值]}(順序同引擎 YEAR_ITEMS；未列出的年度不變)；None=使用引擎預設。
+    progress_cb(整體比例 0~1, 階段名稱)：進度回報。"""
+    import multiprocessing
+    import build_dashboard                       # 與本檔同資料夾；打包時一併納入
     o = clean_opts or {}
-    _pw = str(o.get("password", "") or "")
-    if _pw:
-        os.environ["EVA_FILE_PASSWORD"] = _pw     # 解鎖用密碼(常為人事代號)
-    else:
-        os.environ.pop("EVA_FILE_PASSWORD", None)
-    if clean_mode in ("auto", "force"):
-        os.environ["EVA_CLEAN_KEEP"] = str(o.get("keep", "14 16 17 18 26")).strip() or "14 16 17 18 26"
-        os.environ["EVA_CLEAN_HEADER"] = str(o.get("header", "3")).strip() or "3"
-        os.environ["EVA_CLEAN_QCOL"] = str(o.get("qcol", "題號")).strip() or "題號"
-        os.environ["EVA_CLEAN_SUBITEMS"] = "1" if o.get("subitems") else "0"
-        os.environ["EVA_CLEAN_SAVE"] = "1" if o.get("save", True) else "0"
-        _sdir = str(o.get("savedir", "") or "").strip()
-        if _sdir:
-            os.environ["EVA_CLEAN_SAVE_DIR"] = _sdir
-        else:
-            os.environ.pop("EVA_CLEAN_SAVE_DIR", None)
-    if targets:
-        os.environ["EVA_TARGETS"] = json.dumps(targets)
-    else:
-        os.environ.pop("EVA_TARGETS", None)
-    os.environ.pop("EVA_REBUILD", None)
-    os.environ.pop("EVA_DB_ROOT", None)          # 不再使用資料庫資料夾
-    old_argv, old_out = sys.argv, sys.stdout
-    sys.argv = ["build_dashboard.py"]            # 不帶參數 → 由 EVA_INPUT_FILES 決定輸入
-    sys.stdout = _StdoutTee(log_cb)
+    env = {                                      # 只傳給子程序，密碼不會留在本程式的環境變數；None=移除該變數
+        "EVA_INPUT_FILES": os.pathsep.join(os.path.abspath(p) for p in input_files),
+        "EVA_OUTPUT_FILE": os.path.abspath(output_file),
+        "EVA_UPDATE_MODE": update_mode,
+        "EVA_CLEAN": {"auto": "auto", "force": "1", "off": "0"}[clean],
+        "EVA_CLEAN_KEEP": str(o.get("keep", "")).strip() or "14 16 17 18 26",
+        "EVA_CLEAN_HEADER": str(o.get("header", "")).strip() or "3",
+        "EVA_CLEAN_QCOL": str(o.get("qcol", "")).strip() or "題號",
+        "EVA_CLEAN_SUBITEMS": "1" if o.get("subitems") else "0",
+        "EVA_CLEAN_SAVE": "1" if o.get("save", True) else "0",
+        "EVA_CLEAN_SAVE_DIR": str(o.get("savedir") or "").strip() or None,
+        "EVA_FILE_PASSWORD": str(o.get("password") or "") or None,
+        "EVA_TARGETS": json.dumps(targets) if targets else None,
+        "EVA_REBUILD": None,
+        "EVA_DB_ROOT": None,
+    }
+    ctx = multiprocessing.get_context("spawn")
+    receiver, sender = ctx.Pipe(duplex=False)
+    proc = ctx.Process(target=build_dashboard.run_job, args=(sender, env), daemon=True)   # 關閉視窗時一併結束
+    proc.start()
+    sender.close()
+    error = "產生程序意外中止，可能是記憶體不足。請關閉其他程式後再試一次。"
     try:
-        import build_dashboard                   # 與本檔同資料夾；打包時一併納入
-        build_dashboard.main()                   # main() 每次重讀環境變數
-    except SystemExit:
-        pass                                     # DATA_ONLY 模式會 sys.exit(0)，視為正常完成
-    finally:
-        sys.stdout = old_out
-        sys.argv = old_argv
-        os.environ.pop("EVA_FILE_PASSWORD", None)    # 用畢即清除密碼，不殘留於環境變數
-    return os.path.abspath(output_file)
+        while True:
+            kind, value = receiver.recv()
+            if kind == "log":
+                log_cb(value)
+            elif kind == "progress":
+                progress_cb(*value)
+            else:
+                error = value
+                break
+    except EOFError:                             # 子程序未回報結果就結束
+        pass
+    proc.join()
+    if error:
+        raise RuntimeError(error)
 
 
 def open_folder(path):
@@ -1416,6 +1394,7 @@ def launch():
     import io
     import queue
     import threading
+    import time
     import tkinter as tk
     from tkinter import filedialog, font as tkfont, messagebox
 
@@ -1520,7 +1499,7 @@ def launch():
     # ---- 狀態 ----
     state = {"files": [], "targets": None, "running": False}      # targets：自訂目標值；None=使用引擎預設
     log_q = queue.Queue()
-    prog = {"cur": 0.0, "tgt": 0.0, "stage": ""}
+    prog = {"cur": 0.0, "tgt": 0.0, "stage": "", "start": 0.0, "eta": None, "color": ACCENT}
     MODES = {"重建所有頁籤": "FULL", "僅更新資料與標題": "DATA_ONLY"}
     CLEANS = {"自動偵測": "auto", "一律清理": "force", "不清理": "off"}
     out_var = tk.StringVar(win, os.path.join(app_dir(), "EVA_旅客滿意度互動分析.xlsx"))
@@ -1550,7 +1529,7 @@ def launch():
     view = {"size": None, "scale": 1.0, "yoff": 0, "log": False, "pending": None}
     items, used, cache = {}, set(), {}
     desc = dict.fromkeys(("files", "out", "mode", "target", "clean"), "")
-    run_text = {"text": "就緒", "color": INK}
+    run_text = {"text": "就緒", "color": INK, "note": ""}
 
     def px(v):
         return round(v * view["scale"])
@@ -1665,13 +1644,11 @@ def launch():
     clean_seg.set("自動偵測")
     clean_btn = button(mid, "設定…", lambda: open_clean_settings(), width=72)
     run_btn = button(page, "開始產生", lambda: on_run(), primary=True, width=116)
-    bar = ctk.CTkProgressBar(page, height=6, corner_radius=3, fg_color="#DDE1E4", progress_color="#DDE1E4")
-    bar.set(0)
     log = ctk.CTkTextbox(page, height=LOG_H, font=f_small, fg_color="#FAFAFA", text_color=INK, border_width=1,
                          border_color=LINE, corner_radius=4, wrap="word", state="disabled")
     scrollbar = ctk.CTkScrollbar(page, width=12, fg_color="transparent", button_color="#B9C0C5",
                                  button_hover_color="#98A1A7", command=lambda *a: on_scrollbar(*a))
-    card_widgets = [add_btn, clear_btn, choose_btn, mode_seg, target_btn, clean_seg, clean_btn, run_btn, bar, log]
+    card_widgets = [add_btn, clear_btn, choose_btn, mode_seg, target_btn, clean_seg, clean_btn, run_btn, log]
 
     def redraw():
         """依視窗大小、捲動位置與目前狀態重畫主畫面。"""
@@ -1699,9 +1676,8 @@ def launch():
         put_text(page, "title", MARGIN, 32, APP_TITLE, 22, bold=True)
         put_text(page, "subtitle", MARGIN, 56, APP_SUBTITLE, 12, MUTED)
         put(page, "logo", "image", px(W - MARGIN), px(40), anchor="e", image=scaled("logo", logo_src, 36))
-        put_text(page, "status", MARGIN + 16, run_y + 20, run_text["text"], 14, run_text["color"], bold=True)
-        bar.configure(width=card_w - 32 - 116 - 16)
-        put_widget(page, "bar", MARGIN + 16, run_y + 40, bar, "w")
+        view["bar"] = (MARGIN + 16, MARGIN + card_w - 16 - 116 - 16, run_y + 40)    # 進度條左右端與高度
+        draw_progress()
         put_link(page, "log_link", MARGIN + 16, run_y + 62, "收合處理記錄 ▴" if view["log"] else "檢視處理記錄 ▾",
                  lambda: show_log(not view["log"]))
         put_widget(page, "run_btn", MARGIN + card_w - 16, run_y + 42, run_btn)
@@ -1784,10 +1760,40 @@ def launch():
         if w.startswith(str(page)) and not w.startswith(str(log)) and view.get("max"):   # 不影響記錄區與對話框
             scroll_to(view["yoff"] - e.delta / 120 * 60)
 
-    def set_status(text, color=INK):
-        run_text.update(text=text, color=color)
-        if (page, "status") in items:
-            page.itemconfigure(items[page, "status"], text=text, fill=color)
+    def set_status(text, color=INK, note=""):
+        run_text.update(text=text, color=color, note=note)
+        draw_progress()
+
+    def draw_progress():
+        """繪製執行區的狀態文字、進度條與時間；執行中另有轉圈與流光動畫，表示程式仍在運作。"""
+        if "bar" not in view:
+            return
+        x0, x1, y = view["bar"]
+        now, running = time.monotonic(), state["running"]
+
+        def _line(key, a, b, color):
+            used.add((page, key))
+            coords = (px(a) + px(3), px(y), max(px(a) + px(3), px(b) - px(3)), px(y))
+            if (page, key) not in items:
+                items[page, key] = page.create_line(*coords, capstyle="round")
+            page.coords(items[page, key], *coords)
+            page.itemconfigure(items[page, key], fill=color, width=px(6), state="normal" if b > a else "hidden")
+
+        filled = x0 + (x1 - x0) * prog["cur"]
+        _line("bar_bg", x0, x1, "#DDE1E4")
+        _line("bar_fg", x0, filled if prog["cur"] > 0 else x0, prog["color"])
+        glow = x0 + (now * 0.45 % 1) * (x1 - x0 + 90) - 90     # 流光由左向右掃過已完成的部分
+        _line("bar_glow", max(x0, glow), min(filled, glow + 90) if running else x0, "#4FB878")
+
+        used.add((page, "ring"))                                # 轉圈(Windows 11 樣式)
+        box = (px(x0 + 1), px(y - 28), px(x0 + 17), px(y - 12))
+        if (page, "ring") not in items:
+            items[page, "ring"] = page.create_arc(*box, style="arc", outline=ACCENT)
+        page.coords(items[page, "ring"], *box)
+        page.itemconfigure(items[page, "ring"], start=-now * 300 % 360, extent=100 + 60 * abs((now * 0.8) % 2 - 1),
+                           width=px(2.5), state="normal" if running else "hidden")
+        put_text(page, "status", x0 + (26 if running else 0), y - 20, run_text["text"], 14, run_text["color"], bold=True)
+        put_text(page, "note", x1, y + 22, run_text["note"], 12, MUTED, anchor="e")
 
     win.bind("<Configure>", lambda e: refresh() if e.widget is win else None)
     win.bind_all("<MouseWheel>", on_wheel, add="+")
@@ -2038,24 +2044,30 @@ def launch():
             out_var.set(os.path.normpath(f))
 
     # ---------------- 進度 / 記錄 ----------------
-    MILES = [("共偵測到", 12, "讀取輸入檔中"), ("個輸入檔", 12, "讀取輸入檔中"),
-             ("合併後", 38, "合併各期間資料中"), ("滿意度明細", 58, "寫入明細資料中"),
-             ("首次建檔", 66, "建立全部分析頁籤中"), ("重建模式", 66, "重建分析頁籤中"),
-             ("更新模式", 66, "增量更新與刷新清單中"), ("新增明細", 80, "增量更新明細中"),
-             ("已儲存", 97, "已完成產製檔案")]
+    def duration(sec):
+        """秒數轉為易讀文字；較長的時間以 5 秒為單位，避免數字一直跳動。"""
+        sec = int(sec)
+        if sec >= 60:
+            sec = round(sec / 5) * 5
+        m, r = divmod(sec, 60)
+        return f"{m} 分 {r} 秒" if m and r else f"{m} 分鐘" if m else f"{r} 秒"
 
     def tick():
         if state["running"]:
-            prog["cur"] = min(99.0, prog["cur"] + (prog["tgt"] - prog["cur"]) * 0.14)
-            bar.set(prog["cur"] / 100)
-            set_status(f"{prog['stage']}… {int(prog['cur'])}%")
-        win.after(80, tick)
+            prog["cur"] += (prog["tgt"] - prog["cur"]) * 0.15
+            elapsed = time.monotonic() - prog["start"]
+            note = f"已用 {duration(elapsed)}"
+            if elapsed > 5 and prog["tgt"] > 0.05:
+                eta = elapsed * (1 - prog["tgt"]) / prog["tgt"]
+                prog["eta"] = eta if prog["eta"] is None else prog["eta"] + (eta - prog["eta"]) * 0.03
+                note += "，即將完成" if prog["eta"] < 4 else f"，約剩 {duration(max(5, round(prog['eta'] / 5) * 5))}"
+            else:
+                note += "，正在估算剩餘時間"
+            set_status(f"{prog['stage']}… {int(prog['cur'] * 100)}%", note=note)
+        win.after(50, tick)
 
-    def creep():
-        """引擎在兩個里程碑之間沒有回報時，讓進度緩慢前進，避免看起來像當機。"""
-        if state["running"]:
-            prog["tgt"] = min(prog["tgt"] + (1.0 if prog["tgt"] < 80 else 0.5), 96)
-        win.after(850, creep)
+    def on_progress(ratio, stage):                  # 由背景執行緒呼叫，只放入佇列
+        log_q.put((ratio, stage))
 
     def log_write(s):                               # 由背景執行緒呼叫，只放入佇列
         log_q.put(s)
@@ -2064,14 +2076,13 @@ def launch():
         try:
             while True:
                 s = log_q.get_nowait()
+                if isinstance(s, tuple):
+                    prog["tgt"], prog["stage"] = max(prog["tgt"], s[0]), s[1]
+                    continue
                 log.configure(state="normal")
                 log.insert("end", s)
                 log.see("end")
                 log.configure(state="disabled")
-                for kw, pct, stage in MILES:
-                    if kw in s:
-                        prog["tgt"] = max(prog["tgt"], float(pct)); prog["stage"] = stage
-                        break
         except queue.Empty:
             pass
         win.after(80, poll_log)
@@ -2088,7 +2099,7 @@ def launch():
         err = None
         try:
             files, out_file, mode, clean, clean_opts, targets = args
-            run_build(files, out_file, mode, clean, clean_opts, log_write, targets)
+            run_build(files, out_file, mode, clean, clean_opts, log_write, targets, on_progress)
         except Exception as e:  # noqa
             err = str(e) or e.__class__.__name__
             log_write(f"\n[錯誤] {err}\n")
@@ -2108,10 +2119,12 @@ def launch():
         set_running(False)
         ok = err is None and os.path.exists(out_file)
         warned = "⚠" in log.get("1.0", "end")
-        bar.set(1 if ok else prog["cur"] / 100)
-        bar.configure(progress_color=ACCENT if ok else WARN)
+        prog["color"] = ACCENT if ok else WARN
+        if ok:
+            prog["cur"] = 1.0
+        spent = f"共用 {duration(time.monotonic() - prog['start'])}"
         set_status(("匯出完成，請查看處理記錄中的提醒（⚠）" if warned else "匯出完成") if ok
-                         else "未完成，請查看處理記錄", INK if ok else WARN)
+                         else "未完成，請查看處理記錄", INK if ok else WARN, spent)
         if warned or not ok:
             show_log(True)
         if ok:
@@ -2138,9 +2151,7 @@ def launch():
                                              "如需套用，請改選「重建所有頁籤」。\n\n仍要繼續嗎？"):
                 return
         log.configure(state="normal"); log.delete("1.0", "end"); log.configure(state="disabled")
-        prog.update(cur=0.0, tgt=8.0, stage="準備中")
-        bar.configure(progress_color=ACCENT)
-        set_status("準備中…")
+        prog.update(cur=0.0, tgt=0.0, stage="準備中", start=time.monotonic(), eta=None, color=ACCENT)
         set_running(True)
         opts = {"keep": clean_keep_var.get(), "header": clean_header_var.get(), "qcol": clean_qcol_var.get(),
                 "subitems": clean_sub_var.get(), "password": clean_pwd_var.get(),
@@ -2151,9 +2162,17 @@ def launch():
 
     out_var.trace_add("write", sync_out)
     sync_out(); sync_mode(); sync_target(); sync_clean(); refresh_list()
-    poll_log(); tick(); creep()
+
+    def on_close():
+        if not state["running"] or messagebox.askyesno(
+                "仍在產生中", "報表還沒產生完成，現在關閉可能會使匯出檔毀損。\n確定要關閉嗎？", default="no"):
+            win.destroy()
+    win.protocol("WM_DELETE_WINDOW", on_close)
+    poll_log(); tick()
     win.mainloop()
 
 
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()             # 打包成 exe 後，背景產生程序由此進入
     launch()

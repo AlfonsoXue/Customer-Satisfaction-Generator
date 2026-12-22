@@ -17,7 +17,7 @@ EVA Air Passenger Satisfaction Interactive Analysis Dashboard Generator
      儀表板提供「搭機年度」「搭機月份」下拉選單，可隨時回切到單一月別檢視。
   進階：亦可手動指定單一檔 → python build_dashboard.py 輸入檔.xlsx [輸出檔.xlsx]
 """
-import sys, os, glob, re, json, io, base64, pandas as pd
+import sys, os, glob, re, json, io, base64, contextlib, time, zipfile, pandas as pd
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
@@ -338,6 +338,94 @@ def resolve_targets(raw=None):
     except (ValueError, TypeError, AttributeError) as e:
         raise ValueError(f"目標值設定(EVA_TARGETS)格式不正確：{e}")
     return table
+
+
+# 會員卡別固定排列順序；未列出的卡別依字母接在後面
+CARD_ORDER = ["CD", "CG", "CE", "GC", "NIL"]
+
+
+def order_cards(values):
+    """會員卡別依 CARD_ORDER 排列。"""
+    return sorted(values, key=lambda v: (CARD_ORDER.index(v) if v in CARD_ORDER else len(CARD_ORDER), v))
+
+
+# ============================ 進度回報 ============================
+class Progress:
+    """依「各階段資料列數 × 實測每列耗時比重」換算整體進度，供 GUI 顯示百分比與剩餘時間。
+    callback(整體比例 0~1, 階段名稱)；未提供 callback(命令列執行)時不做任何事。"""
+    # 每列相對耗時(以約 30 萬列實測)：讀來源檔、讀既有匯出檔、建立頁籤/併入資料、儲存
+    READ, LOAD, BUILD, SAVE = 1.2, 1.7, 0.55, 1.05
+
+    def __init__(self, callback=None):
+        self.callback = callback
+        self.stages, self.base, self.rows, self.count, self.label, self.sent = [], 0.0, 1, 0, "", 0.0
+
+    def plan(self, stages):
+        """stages=[(階段名稱, 列數, 每列比重)]，依執行順序。"""
+        self.stages = [(n, max(1, r), max(1, r) * w) for n, r, w in stages]
+        self.total = sum(u for _n, _r, u in self.stages) or 1
+
+    def stage(self, index):
+        """進入第 index 個階段(負數由後往前數)。"""
+        if not self.callback:
+            return
+        index %= len(self.stages)
+        self.base = sum(u for _n, _r, u in self.stages[:index])
+        self.label, self.rows, self.units = self.stages[index]
+        self.count = 0
+        self._send()
+
+    def row(self, n=1):
+        """目前階段又處理了 n 列。"""
+        self.count += n
+        if self.callback and self.count % 500 < n and time.monotonic() - self.sent > 0.1:
+            self._send()
+
+    def _send(self):
+        self.sent = time.monotonic()
+        self.callback((self.base + self.units * min(0.99, self.count / self.rows)) / self.total, self.label)
+
+
+PROGRESS = Progress()
+
+
+@contextlib.contextmanager
+def report_progress(callback):
+    """於此區塊內執行 main() 時回報進度。讀寫 Excel 由 openpyxl 逐列處理且最耗時，故於其逐列函式計數。"""
+    global PROGRESS
+    from openpyxl.worksheet._reader import WorkSheetParser
+    from openpyxl.worksheet._writer import WorksheetWriter
+    PROGRESS = progress = Progress(callback)
+    parse_row, write_row = WorkSheetParser.parse_row, WorksheetWriter.write_row
+
+    def _parse_row(self, *args, **kwargs):
+        progress.row()
+        return parse_row(self, *args, **kwargs)
+
+    def _write_row(self, *args, **kwargs):
+        progress.row()
+        return write_row(self, *args, **kwargs)
+    WorkSheetParser.parse_row, WorksheetWriter.write_row = _parse_row, _write_row
+    try:
+        yield
+    finally:
+        WorkSheetParser.parse_row, WorksheetWriter.write_row = parse_row, write_row
+        PROGRESS = Progress()
+
+
+def count_rows(path):
+    """快速估計活頁簿總列數(只讀各工作表開頭的範圍標記)；讀不到時(如加密檔)以檔案大小估算。"""
+    total = 0
+    try:
+        with zipfile.ZipFile(path) as z:
+            for name in z.namelist():
+                if name.startswith("xl/worksheets/sheet"):
+                    with z.open(name) as fh:
+                        m = re.search(rb'<dimension ref="[A-Z]+\d+:[A-Z]+(\d+)"', fh.read(4096))
+                    total += int(m[1]) if m else 0
+    except (OSError, zipfile.BadZipFile, RuntimeError):
+        pass
+    return total or os.path.getsize(path) // 90
 
 
 def main():
@@ -815,9 +903,22 @@ def main():
         print(f"　🧹 清理模式：自動偵測（僅在有浮水印或標題不在第 1 列時清理；保留題號 {'/'.join(sorted(CLEAN_KEEP))}）")
     elif CLEAN_ENABLED:
         print(f"　🧹 清理模式：一律清理（標題第 {CLEAN_HEADER1} 列、保留題號 {'/'.join(sorted(CLEAN_KEEP))}、{'含' if CLEAN_SUBITEMS else '不含'}子題）")
+    # ---- 規劃進度：各階段的預估資料列數 ----
+    _n_in = [count_rows(_f) for _f in INPUT_FILES]
+    _stages = [(f"讀取資料檔（{i}/{len(_n_in)}）", n, Progress.READ) for i, n in enumerate(_n_in, 1)]
+    _out_env = os.environ.get("EVA_OUTPUT_FILE")
+    _n_old = 0
+    if UPDATE_MODE == "DATA_ONLY" and not _REBUILD and _out_env and os.path.exists(_out_env):
+        _n_old = count_rows(_out_env)
+        _stages.append(("讀取既有匯出檔", _n_old, Progress.LOAD))
+    _n_all = _n_old + sum(_n_in)
+    PROGRESS.plan(_stages + [("併入新資料" if _n_old else "建立分析頁籤", _n_all, Progress.BUILD),
+                             ("儲存 Excel 檔", _n_all, Progress.SAVE)])
+
     _frames1, _frames2 = [], []
     try:
-        for _f in INPUT_FILES:
+        for _fi, _f in enumerate(INPUT_FILES):
+            PROGRESS.stage(_fi)
             _name = os.path.basename(_f)
             _rp, _is_tmp = _resolve_readable(_f)
             try:
@@ -1089,7 +1190,7 @@ def main():
         """由明細資料(sdf/rdf)推導各維度下拉清單與原因清單；可用於全新或累積後資料。"""
         L = {
             "構面": opts(sdf["構面"], DIM_ORDER),
-            "會員卡別": opts(sdf["會員卡別"]),
+            "會員卡別": opts(sdf["會員卡別"], order_cards(sdf["會員卡別"].dropna().astype(str).unique())),
             "艙等": opts(sdf["艙等"], [CABIN_MAP[k] for k in ["C", "K", "Y"] if CABIN_MAP[k] in set(sdf["艙等"])]),
             "機型": opts(sdf["機型"]),
             "起飛城市": opts(sdf["起飛城市"]),
@@ -1164,7 +1265,7 @@ def main():
             cell.font = F(10, True, WHITE); cell.fill = fill(EVA_GREEN)
             cell.alignment = C; cell.border = thin_box
         for row in dataframe.itertuples(index=False):
-            ws.append(list(row))
+            ws.append(list(row)); PROGRESS.row()
         # 寬度
         widths = {"問卷編號": 11, "會員卡別": 9, "國籍": 8, "搭機年度": 9, "搭機月份": 9,
                   "班機編號": 11, "機型": 7, "艙等": 13, "起飛城市": 9, "填答來源": 10,
@@ -1279,7 +1380,8 @@ def main():
             wb_.defined_names[name] = DefinedName(name, attr_text=f"清單!${col}$2:${col}${len(seq) + 1}")
 
         def _vals(key, value, d):
-            return sorted(sdf.loc[sdf[key] == value, d].dropna().astype(str).unique())
+            vals = sdf.loc[sdf[key] == value, d].dropna().astype(str).unique()
+            return order_cards(vals) if d == "會員卡別" else sorted(vals)
 
         regions = [r for r in lists["區域"] if r != "全部"]        # 與清單 F 欄(rows3..)同序
         cities = [c for c in lists["起飛城市"] if c != "全部"]      # 與清單 E 欄(rows3..)同序
@@ -1312,8 +1414,8 @@ def main():
                 new = dims[get_column_letter(a)]
                 new.min, new.max, new.width, new.hidden, new._style = a, b, width, hidden, style
 
-    def fit_columns(wb_, reasons):
-        """調整各分頁欄寬使文字完整顯示；reasons=目前所有待改善原因文字。"""
+    def fit_columns(wb_, reasons, sat_df, rsn_df):
+        """調整各分頁欄寬使文字完整顯示；reasons=目前所有待改善原因文字，sat_df/rsn_df=兩張明細的完整資料。"""
         reason_w = min(200, max([text_units(n) for n in reasons if n] or [0]) + 2)
         no_wrap = Alignment(horizontal="left", vertical="center", wrap_text=False)
 
@@ -1364,10 +1466,11 @@ def main():
                 n = sum(1 for c in ws_["N"][5:] if c.value)    # 該頁原因清單在 N 欄(N6 起)
                 _one_line(ws_, "C", range(6, 6 + n))
             elif name in ("滿意度明細", "原因明細"):
-                for col in ws_.iter_cols():
-                    head = text_units(col[0].value or "") + 4  # 預留篩選箭頭
-                    body = max((text_units(v) for v in {c.value for c in col[1:]} if v is not None), default=0) + 2
-                    _at_least(ws_, [col[0].column_letter], min(200, max(head, body)))
+                df = sat_df if name == "滿意度明細" else rsn_df    # 用資料表的不重複值計算，比逐格掃描快很多
+                for i, col in enumerate(df.columns, 1):
+                    head = text_units(col) + 4             # 預留篩選箭頭
+                    body = max((text_units(v) for v in df[col].dropna().unique()), default=0) + 2
+                    _at_least(ws_, [get_column_letter(i)], min(200, max(head, body)))
 
     # ---- 標題尾翼標誌與「達標狀態」；全新建立與更新模式(升級舊檔)共用 ----
     def add_title_logos(wb_):
@@ -1459,7 +1562,9 @@ def main():
     _DATA_ONLY = (not _REBUILD) and (UPDATE_MODE == "DATA_ONLY") and os.path.exists(OUTPUT_FILE)
     if _DATA_ONLY:
         from openpyxl import load_workbook
+        PROGRESS.stage(-3)
         wb = load_workbook(OUTPUT_FILE)
+        PROGRESS.stage(-2)
         # 舊版成品含「分析圖表」頁籤，現已不再提供 → 一併移除
         if "分析圖表" in wb.sheetnames:
             _act = wb.active.title
@@ -1469,7 +1574,9 @@ def main():
 
         # ---- 增量更新：以現有明細為準，只把「新問卷編號」的資料往下新增；重複者忽略 ----
         def _read_detail_df(sheet, columns):
-            rows = list(sheet.iter_rows(min_row=2, values_only=True))
+            rows = []
+            for row in sheet.iter_rows(min_row=2, values_only=True):
+                rows.append(row); PROGRESS.row()
             import pandas as _pd
             df = _pd.DataFrame(rows, columns=[c.value for c in sheet[1]]) if rows else _pd.DataFrame(columns=columns)
             return df
@@ -1599,7 +1706,17 @@ def main():
                 _k = wb["使用說明"].cell(row=_r, column=2).value
                 if _k in _ov and _k != "涵蓋服務項目":
                     wb["使用說明"].cell(row=_r, column=3).value = _ov[_k]
-        fit_columns(wb, REASON_LIST)
+        # 舊檔的會員卡別順序：交叉分析各列公式依 B 欄卡別計算，改寫 B 欄即可重新排列
+        if "交叉分析" in wb.sheetnames:
+            _wx = wb["交叉分析"]
+            _hd = next((c.row for c in _wx["B"] if str(c.value or "").startswith("會員卡別 × 服務")), None)
+            if _hd:
+                _rows = []
+                while _wx.cell(row=_hd + 2 + len(_rows), column=2).value not in (None, ""):
+                    _rows.append(str(_wx.cell(row=_hd + 2 + len(_rows), column=2).value))
+                for _i, _v in enumerate(order_cards(_rows)):
+                    _wx.cell(row=_hd + 2 + _i, column=2).value = _v
+        fit_columns(wb, REASON_LIST, _comb_sat, _comb_rsn)
         # 舊檔升級：加上標題尾翼標誌、「綜合滿意度等級」改為「達標狀態」
         add_title_logos(wb)
         if "互動查詢" in wb.sheetnames and wb["互動查詢"]["H10"].value == "綜合滿意度等級":
@@ -1615,6 +1732,7 @@ def main():
             if _absent:
                 print(f"　⚠ 『{YSHEET}』未列出 {'、'.join(_absent)} 年，請以 FULL(重建所有頁籤)重新產生一次。")
 
+        PROGRESS.stage(-1)
         wb.save(OUTPUT_FILE)
         print(f"　已更新各分頁標題之資料期間：{_p_tw}")
         print(f"【更新模式：DATA_ONLY 增量更新】新增明細：滿意度 {_added_sat} 列、原因 {_added_rsn} 列"
@@ -1639,6 +1757,7 @@ def main():
               f"(目標值取本次設定，不保留 Excel 內人工編輯)。")
     else:
         print(f"【首次建檔】將建立全部頁籤。")
+    PROGRESS.stage(-2)
     wb = Workbook()
 
     ws_sat = write_data_sheet(wb, "滿意度明細", sat)
@@ -2535,7 +2654,7 @@ def main():
         ("艙等", "商務艙(C)、豪華經濟艙(K)、經濟艙(Y)"),
         ("區域(依起飛城市)", "東北亞=日韓各站；東南亞=泰越星馬菲印柬等站；歐洲/澳洲=AMS/CDG/LHR/MUC/MXP/VIE/BNE；"
                            "北美=LAX/SFO/SEA/YVR/ORD/IAH/JFK/DFW/IAD/YYZ；台灣=TPE/TSA/KHH；中國/香港/澳門=CAN/PEK/PVG/SHA/SZX/XMN/HGH/TFU/CTU/HKG/MFM"),
-        ("會員卡別", "CD / CE / CG / GC 為會員卡別代碼；NIL 為非會員或未提供 (實際對應請依公司定義)"),
+        ("會員卡別", "CD / CG / CE / GC 為會員卡別代碼；NIL 為非會員或未提供 (實際對應請依公司定義)"),
         ("機型", "321(A321)、333(A330-300)、77A/77B/77M(B777系列)、781/78N/78P(B787系列)"),
         ("填答來源", "EDM(電子報問卷)、Website(官網問卷)"),
         ("分數", "1=非常不滿意，2=不滿意，3=普通，4=滿意，5=非常滿意"),
@@ -2562,12 +2681,50 @@ def main():
     wb._sheets.sort(key=lambda s: order.index(s.title) if s.title in order else 99)
 
     setup_month_ranges(wb, _month_cells)
-    fit_columns(wb, REASON_LIST)
+    fit_columns(wb, REASON_LIST, sat, rsn)
     add_title_logos(wb)
     wb.active = wb.sheetnames.index("互動查詢")
+    PROGRESS.stage(-1)
     wb.save(OUTPUT_FILE)
     print("已儲存：", OUTPUT_FILE)
 
+
+
+def run_job(conn, env):
+    """於獨立程序中執行 main()，供 GUI 使用；透過 conn 傳回 ("log", 文字)、("progress", (比例, 階段))、
+    ("done", 錯誤訊息或 None)。env 為要設定的環境變數，值為 None 表示移除。
+    大量資料儲存時會長時間占住整個程序，故不可與介面在同一程序執行，否則畫面會停住。"""
+    import gc
+
+    class _Out:
+        encoding = "utf-8"
+
+        def write(self, text):
+            if text:
+                conn.send(("log", text))
+
+        def flush(self):
+            pass
+    sys.stdout = sys.stderr = _Out()
+    sys.argv = ["build_dashboard.py"]
+    for key, value in env.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+    gc.disable()                               # 程序用完即結束，不需回收；處理數百萬個儲存格時可明顯加速
+    error = None
+    try:
+        with report_progress(lambda ratio, stage: conn.send(("progress", (ratio, stage)))):
+            main()
+    except SystemExit:
+        pass                                   # DATA_ONLY 模式以 sys.exit(0) 結束，視為正常完成
+    except MemoryError:
+        error = "記憶體不足，請關閉其他程式後再試一次。"
+    except Exception as e:  # noqa
+        error = str(e) or e.__class__.__name__
+    conn.send(("done", error))
+    conn.close()
 
 
 if __name__ == "__main__":
