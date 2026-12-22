@@ -38,15 +38,17 @@ YEAR_ITEMS = [
     ("機場臨櫃報到+登機服務",  ["報到櫃檯服務", "登機服務"]),
     ("貴賓室服務",            ["貴賓室人員服務", "貴賓室環境"]),
 ]
-# 各年度各項目「預設目標值」，順序同 YEAR_ITEMS (None=不設目標，例如合併項目自2026起；2027 為預留)。
-# 列出的年度即為「年度目標達成」頁顯示的年度。
+# 各項目「預設目標值」，順序同 YEAR_ITEMS；None=不設目標。套用於下方歷史年度以外的所有年度(2026 起)。
 # 免改程式即可調整：GUI「目標值設定…」，或環境變數 EVA_TARGETS(見 resolve_targets)。
-DEFAULT_YEAR_TARGETS = {
+DEFAULT_TARGETS = [4.49, 4.49, 4.29, 4.29, 4.41, 4.49, 4.29]
+# 歷史年度目標值：固定保留，不受 GUI/EVA_TARGETS 影響。
+# 日後目標值調整時，請先把舊年度的值加到這裡，再更新 DEFAULT_TARGETS。
+HISTORICAL_TARGETS = {
     "2024": [4.37, 4.37, 4.37, 4.37, 4.37, None, None],
     "2025": [4.37, 4.37, 4.37, 4.37, 4.37, None, None],
-    "2026": [4.49, 4.49, 4.29, 4.29, 4.41, 4.49, 4.29],
-    "2027": [None] * len(YEAR_ITEMS),
 }
+# 「年度目標達成」頁固定列出的年度；資料中若有其他年度會自動加列
+BASE_YEARS = ["2024", "2025", "2026", "2027"]
 
 
 def parse_target(value):
@@ -60,31 +62,18 @@ def parse_target(value):
     return num
 
 
-def parse_year(value):
-    """將年份正規化為 4 位數字串(2000~2099)，否則丟 ValueError。"""
-    text = str(value).strip()
-    if not re.fullmatch(r"20[0-9]{2}", text):
-        raise ValueError(f"年份須為 2000～2099 的 4 位數字：{text}")
-    return text
-
-
 def resolve_targets(raw=None):
-    """回傳各年度目標值(依年份排序)。raw 為 JSON 字串(EVA_TARGETS)，
-    例：{"2026": [4.49, 4.49, 4.29, 4.29, 4.41, 4.49, 4.29]}；順序同 YEAR_ITEMS，null=不設目標。
-    有提供 raw 時，只採用其中列出的年度；未提供則用預設。格式錯誤時丟 ValueError，不會默默改用預設。"""
+    """回傳各項目目標值清單。raw 為 JSON 字串(EVA_TARGETS)，例：[4.49, 4.49, 4.29, 4.29, 4.41, 4.49, 4.29]；
+    順序同 YEAR_ITEMS，null=不設目標；未提供則用預設。格式錯誤時丟 ValueError，不會默默改用預設。"""
     if not raw:
-        return {y: list(v) for y, v in sorted(DEFAULT_YEAR_TARGETS.items())}
-    targets = {}
+        return list(DEFAULT_TARGETS)
     try:
-        for year, vals in json.loads(raw).items():
-            if not isinstance(vals, list) or len(vals) != len(YEAR_ITEMS):
-                raise ValueError(f"{year} 年須有 {len(YEAR_ITEMS)} 個目標值")
-            targets[parse_year(year)] = [parse_target(v) for v in vals]
-        if not targets:
-            raise ValueError("至少須有一個年度")
-    except (ValueError, AttributeError) as e:
+        vals = json.loads(raw)
+        if not isinstance(vals, list) or len(vals) != len(YEAR_ITEMS):
+            raise ValueError(f"須為 {len(YEAR_ITEMS)} 個目標值的清單")
+        return [parse_target(v) for v in vals]
+    except (ValueError, TypeError) as e:
         raise ValueError(f"目標值設定(EVA_TARGETS)格式不正確：{e}")
-    return dict(sorted(targets.items()))
 
 
 def main():
@@ -602,16 +591,13 @@ def main():
                     18: "登機服務", 26: "客艙清潔"}
     DIM_ORDER = ["報到櫃檯服務", "貴賓室人員服務", "貴賓室環境", "登機服務", "客艙清潔"]
 
-    # 各年度各項目目標值：預設見檔案開頭 DEFAULT_YEAR_TARGETS，可由 GUI/EVA_TARGETS 覆蓋；成品中亦可再編修
-    YEAR_TARGETS = resolve_targets(os.environ.get("EVA_TARGETS"))
-    YEAR_ROWS = list(YEAR_TARGETS)
-    # 「當年度」＝資料中最新、且已設目標的年度(年度篩選選「全部」時以此著色)；預留年度目標空白時不會被採用
+    # 各年度目標值：歷史年度取 HISTORICAL_TARGETS；其餘(2026 起)一律套用本次設定值(GUI/EVA_TARGETS 或預設)
+    _targets = resolve_targets(os.environ.get("EVA_TARGETS"))
     _data_years = set(pd.to_numeric(df1["搭機年度"], errors="coerce").dropna().astype(int).astype(str))
-    _set_years = [y for y in YEAR_ROWS if any(v is not None for v in YEAR_TARGETS[y])]
-    _CUR_YEAR = ([y for y in _set_years if y in _data_years] or _set_years or YEAR_ROWS)[-1]
-    _missing_years = sorted(_data_years - set(YEAR_ROWS))
-    if _missing_years:
-        print(f"　⚠ 資料含 {'、'.join(_missing_years)} 年，但目標值設定未列出，『年度目標達成』頁不會顯示該年度。")
+    YEAR_ROWS = sorted(set(BASE_YEARS) | _data_years)
+    YEAR_TARGETS = {y: list(HISTORICAL_TARGETS.get(y, _targets)) for y in YEAR_ROWS}
+    # 「當年度」＝資料中最新的年度(年度篩選選「全部」時以此年度的目標值著色)
+    _CUR_YEAR = max(_data_years) if _data_years else YEAR_ROWS[-1]
     MIN_N = 5   # 回覆人數 <= MIN_N 不列計滿意度平均(但回覆人數仍顯示)
 
     # ---- 「年度目標達成」頁版面列位(提前計算，供所有頁籤引用第三點『目標值』儲存格著色) ----
@@ -1846,7 +1832,7 @@ def main():
             cell.font = F(10); cell.alignment = C; cell.number_format = "#,##0"; cell.border = thin_box
             cell.fill = fill(EVA_LIGHT2 if yi % 2 else WHITE)
 
-    # ---- 區段三：目標值(可自行編修；空白=該年度尚未適用) ----
+    # ---- 區段三：目標值(可自行編修；空白=不設目標) ----
     _y_band(TG_HR - 1, "三、目標值（可自行編修；達標綠、未達標紅之比對基準）")
     _y_header(TG_HR)
     for yi, yr in enumerate(YEAR_ROWS):
@@ -1877,7 +1863,7 @@ def main():
     # ---- 色彩管理：平均分數 vs 目標值(同欄、固定位移) ----
     # 雙向漸層：達標(≥目標)由淺到深【綠】，越高越綠；未達標(<目標)由淺到深【紅】，越低越紅。
     # 不使用黃色等中間色；以「分數−目標」之差距分段，stopIfTrue 由最極端往回判定。
-    # ISNUMBER 排除「—」(樣本不足)；目標<>"" 排除尚未適用之合併項目(2024/2025) → 皆不著色。
+    # ISNUMBER 排除「—」(樣本不足)；目標<>"" 排除未設目標之項目(如 2024/2025 合併項目) → 皆不著色。
     score_rng = f"C{SC_R0}:{last_col}{SC_RN}"
     _DARK_FONT = "FFFFFF"
     # (差距下限, 底色, 字色)；綠：由深到淺，紅：由淺到深
