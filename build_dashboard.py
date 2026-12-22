@@ -1237,6 +1237,80 @@ def main():
             _write_block(f"機城_{j}", _vals("起飛城市", ct, "班機編號"))
         return len(regions), len(cities)
 
+    # ---- 欄寬調整；全新建立與更新模式共用。只加寬、不縮小，保留使用者自行加寬的欄 ----
+    def text_units(text):
+        """估算文字所需欄寬單位：半形字 1、全形字 2.1。"""
+        return sum(2.1 if ord(ch) > 0x2E7F else 1 for ch in str(text))
+
+    def split_grouped_columns(ws_, limit=60):
+        """Excel 存檔會把相鄰同寬的欄併成一筆(如 C:G)；先拆成單欄再調整，否則寫出的欄範圍重疊會使檔案毀損。"""
+        dims = ws_.column_dimensions
+        for key, dim in list(dims.items()):
+            lo, hi = dim.min, dim.max
+            if not lo or not hi or hi <= lo or lo > limit:
+                continue
+            width, hidden, style = dim.width, dim.hidden, dim._style
+            del dims[key]
+            for a, b in [(c, c) for c in range(lo, min(hi, limit) + 1)] + ([(limit + 1, hi)] if hi > limit else []):
+                new = dims[get_column_letter(a)]
+                new.min, new.max, new.width, new.hidden, new._style = a, b, width, hidden, style
+
+    def fit_columns(wb_, reasons):
+        """調整各分頁欄寬使文字完整顯示；reasons=目前所有待改善原因文字。"""
+        reason_w = min(200, max([text_units(n) for n in reasons if n] or [0]) + 2)
+        no_wrap = Alignment(horizontal="left", vertical="center", wrap_text=False)
+
+        def _at_least(ws_, cols, width):
+            for col in cols:
+                dim = ws_.column_dimensions[col]
+                dim.width = max(dim.width or 0, width)
+
+        def _one_line(ws_, col, rows):
+            for r in rows:
+                ws_[f"{col}{r}"].alignment = no_wrap
+                ws_.row_dimensions[r].height = None        # 清除舊檔因換行而撐高的列高
+
+        for ws_ in wb_.worksheets:
+            if ws_.sheet_state != "visible":
+                continue
+            split_grouped_columns(ws_)
+            name = ws_.title
+            if name == "使用說明":
+                _at_least(ws_, "C", 80)
+                for r in range(6, ws_.max_row + 1):        # C:D 合併的長文字，Excel 不會自動調整列高
+                    v = ws_[f"C{r}"].value
+                    if isinstance(v, str) and any(str(m) == f"C{r}:D{r}" for m in ws_.merged_cells.ranges):
+                        lines = -(-text_units(v) // 92)
+                        if lines > 1:
+                            ws_.row_dimensions[r].height = 15 * lines
+            elif name == "互動查詢":
+                _at_least(ws_, "D", 25)
+                _at_least(ws_, "GHIJ", reason_w / 4)       # TOP10 原因為 G:J 合併
+                _one_line(ws_, "G", range(19, 29))
+            elif name == "年度目標達成":
+                _at_least(ws_, "BH", 25)                   # 「機場臨櫃報到+登機服務」
+                for c in ws_["B"]:
+                    if isinstance(c.value, str) and c.value.startswith("提示："):
+                        c.alignment = L; ws_.row_dimensions[c.row].height = 28
+            elif name == "問卷項目總覽":
+                _at_least(ws_, "EFGJ", 15)
+                _at_least(ws_, "H", max(24, reason_w))
+                _one_line(ws_, "H", range(5, 5 + len(DIM_ORDER)))
+            elif name == "交叉分析":
+                _at_least(ws_, "CDEFGI", 15)
+            elif name == "城市排行":
+                _at_least(ws_, "CEFGHIK", 15)
+            elif name == "原因解析":
+                _at_least(ws_, "G", 15)
+                _at_least(ws_, "C", max(40, reason_w))
+                n = sum(1 for c in ws_["N"][5:] if c.value)    # 該頁原因清單在 N 欄(N6 起)
+                _one_line(ws_, "C", range(6, 6 + n))
+            elif name in ("滿意度明細", "原因明細"):
+                for col in ws_.iter_cols():
+                    head = text_units(col[0].value or "") + 4  # 預留篩選箭頭
+                    body = max((text_units(v) for v in {c.value for c in col[1:]} if v is not None), default=0) + 2
+                    _at_least(ws_, [col[0].column_letter], min(200, max(head, body)))
+
     # ---- 標題尾翼標誌與「達標狀態」；全新建立與更新模式(升級舊檔)共用 ----
     def add_title_logos(wb_):
         """於各分頁的綠底標題列左側放置長榮尾翼標誌；已有圖片的分頁略過，不重複加入。"""
@@ -1397,8 +1471,7 @@ def main():
                 for i, v in enumerate(REASON_LIST, 2):
                     wl[f"T{i}"] = v
             else:
-                print("　⚠ 原因選項項目數有異動，『問卷項目總覽』最主要原因格線未自動延展；")
-                print("　　如需同步，請執行：python build_dashboard.py --rebuild")
+                print("　⚠ 出現新的待改善原因，『原因解析』等分頁尚未納入；請以 FULL(重建所有頁籤)重新產生一次。")
             # (4) 月份下拉、連動清單，以及引用它們的查表公式範圍
             _month_end = write_month_lists(wl, LISTS["搭機月份"])
             _n_regions, _n_cities = write_linked_lists(wb, wl, _comb_sat, LISTS)
@@ -1464,6 +1537,7 @@ def main():
                 _k = wb["使用說明"].cell(row=_r, column=2).value
                 if _k in _ov and _k != "涵蓋服務項目":
                     wb["使用說明"].cell(row=_r, column=3).value = _ov[_k]
+        fit_columns(wb, REASON_LIST)
         # 舊檔升級：加上標題尾翼標誌、「綜合滿意度等級」改為「達標狀態」
         add_title_logos(wb)
         if "互動查詢" in wb.sheetnames and wb["互動查詢"]["H10"].value == "綜合滿意度等級":
@@ -2140,7 +2214,6 @@ def main():
     ws5.sheet_view.showGridLines = False
     ws5.column_dimensions["A"].width = 3
     ws5.column_dimensions["B"].width = 6
-    ws5.column_dimensions["C"].width = 40
     ws5.column_dimensions["D"].width = 12
     ws5.column_dimensions["E"].width = 12
     ws5.merge_cells("B2:E2")
@@ -2430,6 +2503,7 @@ def main():
     order = ["使用說明", "互動查詢", "年度目標達成", "問卷項目總覽", "交叉分析", "城市排行", "原因解析", "滿意度明細", "原因明細", "清單", "目標參照"]
     wb._sheets.sort(key=lambda s: order.index(s.title) if s.title in order else 99)
 
+    fit_columns(wb, REASON_LIST)
     add_title_logos(wb)
     wb.active = wb.sheetnames.index("互動查詢")
     wb.save(OUTPUT_FILE)
