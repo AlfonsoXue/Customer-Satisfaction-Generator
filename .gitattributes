@@ -1,0 +1,3 @@
+# .bat 須保留 CRLF，否則 cmd 可能無法正確解析
+*.bat -text
+*.ico binary
