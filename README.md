@@ -1,4 +1,4 @@
-# EVA 旅客滿意度互動儀表板 — 桌面版使用與打包說明 (v2.1)
+# EVA 旅客滿意度互動儀表板 — 桌面版使用與打包說明 (v2.2)
 
 長榮航空 運航管理部 客運運務課
 將問卷原始匯出檔（`DataExport*.xlsx`）轉成具「資料驗證下拉、依區域連動、交叉分析、原因解析」的互動 Excel 儀表板。
@@ -46,12 +46,19 @@ pip install pandas openpyxl pillow msoffcrypto-tool pywin32
 2. **② 匯出設定**
    - 「選擇…」設定匯出路徑與檔名。
    - 產生模式：
-     - **FULL（重建所有頁籤）**：以所選檔重建整份儀表板（目標值取程式內建設定）。
+     - **FULL（重建所有頁籤）**：以所選檔重建整份儀表板（目標值取「目標值設定…」的內容）。
      - **DATA_ONLY（僅更新資料、保留人工維護；畫面上標示為 DATABASE_ONLY）**：把所選檔的**新問卷**增量併入**既有匯出檔**，
        重複問卷自動略過，並保留分析頁的人工編修（須匯出檔已存在）。
+   - 目標：按「目標值設定…」可在匯出前調整各年度、各項目的目標值（見下方說明）。
    - 清理：自動偵測／一律清理／不清理（見下方說明）。
 3. **開始產生**：進度條顯示進度、狀態列顯示百分比，並有詳細處理記錄。
    完成後可選擇開啟匯出檔所在資料夾。
+
+### 目標值設定
+- 可設定 2024～2026 各項目的目標值（1～5）；留空表示不設目標、不著色。
+- 2026 年預設值：機場報到櫃台、登機服務、機場臨櫃報到+登機服務 4.49；貴賓室人員服務、貴賓室環境、貴賓室服務 4.29；客艙清潔 4.41。
+- 只套用於 **FULL（重建）**；DATA_ONLY 會保留匯出檔內原有的目標值。
+- 自訂值在關閉程式後會恢復預設；要永久變更預設值，請改 `build_dashboard.py` 開頭的 `DEFAULT_YEAR_TARGETS`。
 
 ### 資料清理與檔案密碼
 | 清理模式 | 行為 |
@@ -106,7 +113,7 @@ set EVA_INPUT_FILES=C:\a\DataExportAPR2026.xlsx;C:\a\DataExportMAY2026.xlsx
 set EVA_OUTPUT_FILE=C:\out\儀表板.xlsx
 python build_dashboard.py
 ```
-其他環境變數：`EVA_UPDATE_MODE=FULL|DATA_ONLY`、`EVA_CLEAN=auto|1|0`（命令列預設不清理）、`EVA_FILE_PASSWORD`（檔案密碼）；另可加參數 `--rebuild`（強制重建）。
+其他環境變數：`EVA_UPDATE_MODE=FULL|DATA_ONLY`、`EVA_CLEAN=auto|1|0`（命令列預設不清理）、`EVA_FILE_PASSWORD`（檔案密碼）、`EVA_TARGETS`（自訂目標值 JSON，格式見 `build_dashboard.py` 的 `resolve_targets`）；另可加參數 `--rebuild`（強制重建）。
 
 ---
 

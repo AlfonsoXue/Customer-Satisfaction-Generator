@@ -11,12 +11,13 @@ EVA Air Passenger Satisfaction Dashboard — Desktop UI
 本檔與 build_dashboard.py 需放在同一資料夾(打包時一併納入)。
 GUI 以 in-process 方式呼叫 build_dashboard.main()，因此打包後的電腦【免裝 Python】。
 """
+import json
 import os
 import sys
 
 APP_TITLE = "旅客滿意度互動儀表板產生器"
 APP_SUBTITLE = "EVA AIR  Passenger Satisfaction Interactive Dashboard Builder"
-APP_VER = "v2.1"
+APP_VER = "v2.2"
 
 # EVA 品牌色
 EVA_GREEN = "#009639"   # PANTONE 355C 長榮綠(主體色；C100 M0 Y100 K0)
@@ -425,13 +426,15 @@ class _StdoutTee:
         pass
 
 
-def run_build(input_files, output_file, update_mode, clean="auto", clean_opts=None, log_cb=lambda s: None):
+def run_build(input_files, output_file, update_mode, clean="auto", clean_opts=None, log_cb=lambda s: None,
+              targets=None):
     """以 in-process 方式呼叫建表引擎 build_dashboard.main()。
     直接把使用者自選的輸入檔(清單)與匯出路徑透過環境變數傳入，全程不建立任何資料夾。
     clean：清理模式 'auto'(自動偵測，僅浮水印/標題非首列才清理)、'force'(一律清理)、'off'(不清理)；
            亦相容舊式布林值(True→force、False→off)。
     clean_opts: {'keep': '14 16 17 18 26', 'header': '3', 'qcol': '題號', 'subitems': bool, 'password': str}
-    password(人事代號)若有提供，引擎會先用它解鎖受密碼保護的檔案再讀取。"""
+    password(人事代號)若有提供，引擎會先用它解鎖受密碼保護的檔案再讀取。
+    targets：自訂目標值 {年度: [各項目目標值]}(順序同引擎 YEAR_ITEMS)；None=使用引擎預設。"""
     # 正規化清理模式(相容舊布林)
     if clean is True:
         clean_mode = "force"
@@ -462,6 +465,10 @@ def run_build(input_files, output_file, update_mode, clean="auto", clean_opts=No
             os.environ["EVA_CLEAN_SAVE_DIR"] = _sdir
         else:
             os.environ.pop("EVA_CLEAN_SAVE_DIR", None)
+    if targets:
+        os.environ["EVA_TARGETS"] = json.dumps(targets)
+    else:
+        os.environ.pop("EVA_TARGETS", None)
     os.environ.pop("EVA_REBUILD", None)
     os.environ.pop("EVA_DB_ROOT", None)          # 不再使用資料庫資料夾
     old_argv, old_out = sys.argv, sys.stdout
@@ -532,15 +539,15 @@ def launch():
     FONT_TT = ("新細明體", 11, "bold")
     FONT_LOG = ("Courier New", 9)
 
-    state = {"files": []}
+    state = {"files": [], "targets": None}      # targets：自訂目標值；None=使用引擎預設
     log_q = queue.Queue()
     prog = {"cur": 0.0, "tgt": 0.0, "run": False, "shown": True, "shim": 0, "stage": "", "label": None}
 
     win = tk.Tk()
     win.title(APP_TITLE)
     win.configure(bg=GREY)
-    win.geometry("560x600")
-    win.minsize(520, 560)
+    win.geometry("560x635")
+    win.minsize(520, 595)
 
     if sys.platform.startswith("win"):
         try:
@@ -660,6 +667,87 @@ def launch():
     radio_data = tk.Radiobutton(r2b, text="僅更新資料明細頁籤 (DATABASE_ONLY)", value="DATA_ONLY", variable=mode_var,
                                 bg=GREY, fg=INK, font=FONT, activebackground=GREY, selectcolor=FIELD, highlightthickness=0)
     radio_data.pack(side="left")
+    r2t = tk.Frame(g2, bg=GREY); r2t.pack(fill="x", padx=8, pady=(0, 8))
+    tk.Label(r2t, text="目標：", bg=GREY, fg=INK, font=FONT).pack(side="left")
+    target_btn = cbtn(r2t, "目標值設定…", lambda: open_target_settings())
+    target_btn.pack(side="left", padx=(4, 0))
+    target_hint = tk.Label(r2t, text="（使用預設目標值）", bg=GREY, fg=DKGREY, font=FONT)
+    target_hint.pack(side="left", padx=(8, 0))
+
+    def open_target_settings():
+        win.configure(cursor="watch"); win.update_idletasks()
+        try:
+            import build_dashboard as engine         # 項目、年度與預設值一律以引擎為準
+        finally:
+            win.configure(cursor="")
+        years, items = engine.YEAR_ROWS, [nm for nm, _ in engine.YEAR_ITEMS]
+        defaults = engine.DEFAULT_YEAR_TARGETS
+
+        dlg = tk.Toplevel(win)
+        dlg.title("目標值設定")
+        dlg.configure(bg=GREY)
+        dlg.resizable(False, False)
+        dlg.transient(win)
+        try:
+            dlg.iconphoto(False, win._icon)
+        except Exception:
+            pass
+        body = tk.Frame(dlg, bg=GREY)
+        body.pack(fill="both", expand=True, padx=14, pady=12)
+        tk.Label(body, text="設定各年度、各項目的滿意度目標值：", bg=GREY, fg=INK, font=FONT_B)\
+            .grid(row=0, column=0, columnspan=1 + len(years), sticky="w", pady=(0, 8))
+        for c, y in enumerate(years, 1):
+            tk.Label(body, text=y, bg=GREY, fg=INK, font=FONT_B).grid(row=1, column=c, pady=(0, 2))
+
+        cells = {}                                   # (年度, 項目序) -> (StringVar, Entry)
+        for i, nm in enumerate(items):
+            tk.Label(body, text=nm + "：", bg=GREY, fg=INK, font=FONT, anchor="e")\
+                .grid(row=2 + i, column=0, sticky="e", pady=2, padx=(0, 6))
+            for c, y in enumerate(years, 1):
+                var = tk.StringVar(dlg)
+                ent = tk.Entry(body, textvariable=var, font=FONT, bg=FIELD, relief="sunken", bd=2,
+                               width=8, justify="center")
+                ent.grid(row=2 + i, column=c, padx=4, pady=2)
+                cells[y, i] = (var, ent)
+
+        def _fill(values):
+            for (y, i), (var, _e) in cells.items():
+                v = values[y][i]
+                var.set("" if v is None else f"{v:.2f}" if round(v, 2) == v else str(v))
+
+        _fill(state["targets"] or defaults)
+        tk.Label(body, justify="left", bg=GREY, fg=DKGREY, font=FONT,
+                 text="請輸入 1～5 的數字；留空表示該項目不設目標（不著色）。\n"
+                      "套用於「重建所有頁籤 (FULL)」；僅更新資料時會保留匯出檔內原有的目標值。\n"
+                      "關閉程式後會恢復為預設值。")\
+            .grid(row=2 + len(items), column=0, columnspan=1 + len(years), sticky="w", pady=(8, 0))
+
+        def _ok():
+            values = {y: [None] * len(items) for y in years}
+            for (y, i), (var, ent) in cells.items():
+                try:
+                    values[y][i] = engine.parse_target(var.get())
+                except ValueError:
+                    messagebox.showwarning("設定錯誤", f"{y} 年「{items[i]}」的目標值須為 1～5 的數字，或留空。",
+                                           parent=dlg)
+                    ent.focus_set(); ent.selection_range(0, "end")
+                    return
+            state["targets"] = None if values == defaults else values
+            target_hint.configure(text="（已自訂目標值）" if state["targets"] else "（使用預設目標值）")
+            dlg.destroy()
+
+        btnrow = tk.Frame(dlg, bg=GREY)
+        btnrow.pack(fill="x", padx=14, pady=(0, 12))
+        cbtn(btnrow, "還原預設", lambda: _fill(defaults)).pack(side="left")
+        cbtn(btnrow, "取消", dlg.destroy).pack(side="right")
+        cbtn(btnrow, "確定", _ok).pack(side="right", padx=(0, 6))
+        dlg.update_idletasks()
+        x = win.winfo_rootx() + (win.winfo_width() - dlg.winfo_reqwidth()) // 2
+        dlg.geometry(f"+{max(x, 0)}+{max(win.winfo_rooty() + 80, 0)}")
+        dlg.grab_set()
+        cells[years[-1], 0][1].focus_set()
+        dlg.wait_window()
+
     r2c = tk.Frame(g2, bg=GREY); r2c.pack(fill="x", padx=8, pady=(0, 8))
     tk.Label(r2c, text="清理：", bg=GREY, fg=INK, font=FONT).pack(side="left")
     # 清理模式：auto=自動偵測(僅浮水印/標題非首列才清理)、force=一律清理、off=不清理
@@ -981,7 +1069,7 @@ def launch():
 
     def set_inputs_enabled(en):
         st = "normal" if en else "disabled"
-        for wdg in (add_btn, remove_btn, clear_btn, choose_btn, out_entry, radio_full, radio_data, *clean_radios):
+        for wdg in (add_btn, remove_btn, clear_btn, choose_btn, out_entry, radio_full, radio_data, target_btn, *clean_radios):
             try:
                 wdg.configure(state=st)
             except Exception:
@@ -995,11 +1083,11 @@ def launch():
             except Exception:
                 pass
 
-    def worker(input_files, out_file, mode, clean, clean_opts):
+    def worker(input_files, out_file, mode, clean, clean_opts, targets):
         ok = True
         err = ""
         try:
-            run_build(input_files, out_file, mode, clean, clean_opts, log_write)
+            run_build(input_files, out_file, mode, clean, clean_opts, log_write, targets)
         except Exception as e:  # noqa
             ok = False
             err = str(e)
@@ -1035,6 +1123,12 @@ def launch():
                     "DATA_ONLY 模式需「匯出檔已存在」才能只更新資料。\n"
                     "目前該檔不存在，將自動改用 FULL(首次建立全部頁籤)。是否繼續？"):
                 return
+        elif mode_var.get() == "DATA_ONLY" and state["targets"]:
+            if not messagebox.askyesno(
+                    "提示",
+                    "「僅更新資料」模式會保留匯出檔內原有的目標值，您自訂的目標值不會套用。\n"
+                    "如需套用，請改選「重建所有頁籤 (FULL)」。\n\n仍要繼續嗎？"):
+                return
         log.configure(state="normal"); log.delete("1.0", "end"); log.configure(state="disabled")
         run_btn.configure(state="disabled", text="產生中…")
         set_inputs_enabled(False)
@@ -1044,7 +1138,7 @@ def launch():
                  "password": clean_pwd_var.get(),
                  "save": bool(clean_save_var.get()), "savedir": clean_savedir_var.get()}
         threading.Thread(target=worker,
-                         args=(files, out_file, mode_var.get(), clean_mode_var.get(), _opts),
+                         args=(files, out_file, mode_var.get(), clean_mode_var.get(), _opts, state["targets"]),
                          daemon=True).start()
 
     refresh_list()
