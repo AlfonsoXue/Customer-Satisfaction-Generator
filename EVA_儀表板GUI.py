@@ -17,7 +17,7 @@ import sys
 
 APP_TITLE = "旅客滿意度互動儀表板產生器"
 APP_SUBTITLE = "EVA AIR  Passenger Satisfaction Interactive Dashboard Builder"
-APP_VER = "v2.10"
+APP_VER = "v2.11"
 
 # EVA 品牌色
 EVA_GREEN = "#009639"   # PANTONE 355C 長榮綠(主體色；C100 M0 Y100 K0)
