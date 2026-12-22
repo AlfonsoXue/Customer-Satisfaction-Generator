@@ -10,13 +10,13 @@ import evakit as kit
 from evakit import random_surveys
 
 
-def checked(events, total):
+def checked(events, total, limit=0.25):
     """進度只增不減、介於 0~1，且不會長時間停住。"""
     times, ratios = [t for t, _, _ in events], [r for _, r, _ in events]
     assert all(0 <= r <= 1 for r in ratios) and ratios == sorted(ratios)
     assert ratios[0] == 0 and ratios[-1] > 0.85
     gaps = [b - a for a, b in zip([0] + times, times + [total])]
-    assert max(gaps) < max(0.25 * total, 0.3), f"最長 {max(gaps):.1f} 秒沒有更新(共 {total:.1f} 秒)"
+    assert max(gaps) < max(limit * total, 0.3), f"最長 {max(gaps):.1f} 秒沒有更新(共 {total:.1f} 秒)"
     return list(dict.fromkeys(s for _, _, s in events))
 
 
@@ -30,11 +30,27 @@ def test_progress_keeps_moving_through_every_stage(tmp_path, monkeypatch, fast, 
         events, t0 = [], time.process_time()
         kit.run_engine(files, tmp_path / "o.xlsx", mode,
                        progress=lambda r, s: events.append((time.process_time() - t0, r, s)))
-        return checked(events, time.process_time() - t0)
+        return checked(events, time.process_time() - t0, 0.4 if fast else 0.25)       # 快速模式整個過程僅數秒，每張工作表回報一次
     a, b, c = (kit.write_export(tmp_path / f"{i}.xlsx", s) for i, s in enumerate((
         random_surveys(1, size, 1), random_surveys(50001, size // 2, 2, months=(6,)), random_surveys(90001, size // 2, 3, months=(7,)))))
     assert run([a, b]) == ["讀取資料檔（1/2）", "讀取資料檔（2/2）", "建立分析頁籤", "儲存 Excel 檔"]
     assert run([c], "DATA_ONLY") == ["讀取資料檔（1/1）", "讀取既有匯出檔", "併入新資料", "儲存 Excel 檔"]
+
+
+@pytest.mark.slow
+def test_progress_recovers_when_the_report_needs_compatible_mode(tmp_path):
+    """既有報表含註解時改用相容模式：進度須重新計數，不可一開始就停在該階段的終點。"""
+    import openpyxl
+    a = kit.write_export(tmp_path / "a.xlsx", random_surveys(1, 1500))
+    b = kit.write_export(tmp_path / "b.xlsx", random_surveys(5001, 100, months=(7,)))
+    out = tmp_path / "o.xlsx"
+    kit.run_engine(a, out)
+    wb = openpyxl.load_workbook(out)
+    wb["滿意度明細"]["B3"].comment = openpyxl.comments.Comment("備註", "me")
+    wb.save(out)
+    events, t0 = [], time.process_time()
+    kit.run_engine(b, out, "DATA_ONLY", progress=lambda r, s: events.append((time.process_time() - t0, r, s)))
+    checked(events, time.process_time() - t0, 0.3)
 
 
 def test_progress_hooks_are_removed_afterwards(build):

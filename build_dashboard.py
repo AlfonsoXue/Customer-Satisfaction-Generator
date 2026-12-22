@@ -358,7 +358,7 @@ class Progress:
 
     def __init__(self, callback=None):
         self.callback = callback
-        self.stages, self.base, self.rows, self.count, self.label, self.sent = [], 0.0, 1, 0, "", 0.0
+        self.stages, self.base, self.rows, self.count, self.label, self.sent, self.best = [], 0.0, 1, 0, "", 0.0, 0.0
 
     def plan(self, stages):
         """stages=[(階段名稱, 列數, 每列比重)]，依執行順序。"""
@@ -383,7 +383,8 @@ class Progress:
 
     def _send(self):
         self.sent = time.monotonic()
-        self.callback((self.base + self.units * min(0.99, self.count / self.rows)) / self.total, self.label)
+        self.best = max(self.best, (self.base + self.units * min(0.99, self.count / self.rows)) / self.total)
+        self.callback(self.best, self.label)              # 改走相容模式而重新計數時，進度也不倒退
 
 
 PROGRESS = Progress()
@@ -477,7 +478,9 @@ class FastSheet:
     """工作表的欄式內容：每欄為 (不重複儲存格原文 list, 每列代碼陣列)。"""
 
     def __init__(self, z, part, max_rows=None):
-        self.z, self._ss = z, None
+        self.wb = z.wb
+        if 0 in self.wb._date_formats:                    # 預設樣式就是日期：未標樣式的格子也受影響
+            raise NotFast
         if max_rows:                                      # 只看開頭數列(判斷標題列)
             with z.open(part) as fh:
                 raw = fh.read(1 << 16)
@@ -491,6 +494,9 @@ class FastSheet:
             a, b = raw.find(b"<sheetData>") + 11, raw.rfind(b"</sheetData>")
         if a < 11 or b < a:
             raise NotFast
+        if not max_rows:
+            from xml.etree import ElementTree as ET
+            ET.fromstring(raw[:a] + raw[b:])                  # 資料列以外的部分毀損 → 由原路徑回報錯誤
         self.raw, self.a, self.b = raw, a, b
         m = re.search(rb'<dimension ref="A1:([A-Z]+)\d+"', raw[:4096])
         probe = [m[1]] if m else []
@@ -512,24 +518,14 @@ class FastSheet:
         rn = np.array(cols[0], dtype="S7").astype("int64")
         if (np.diff(rn) <= 0).any():
             raise NotFast
+        if max_rows:                                          # 未寫出的空白列也算在掃描列數內
+            k = int((rn <= max_rows).sum())
+            rn, cols = rn[:k], [c[:k] for c in cols]
         self.n, self.row_no, self.cols = len(rn), rn, []
         for c in cols[1:]:                                # 第 0 項為列屬性，其後各欄
             uniq = list(dict.fromkeys(c)); at = {u: i for i, u in enumerate(uniq)}
             self.cols.append((uniq, np.fromiter(map(at.__getitem__, c), dtype=np.int32, count=len(c))))
         self.attrs = self.cols.pop(0)
-
-    def _strings(self):
-        if self._ss is None:
-            from openpyxl.reader.strings import read_string_table
-            self._ss = read_string_table(self.z.open("xl/sharedStrings.xml"))
-        return self._ss
-
-    def _date_styles(self):
-        from openpyxl.styles.stylesheet import apply_stylesheet
-        wb = Workbook(); apply_stylesheet(self.z, wb)
-        if re.search(rb'date1904="(1|true)"', self.z.read("xl/workbook.xml")):
-            raise NotFast
-        return wb._date_formats, wb._timedelta_formats
 
     def values(self, uniq):
         """儲存格原文 → 與 openpyxl(data_only) 相同的 Python 值。"""
@@ -544,7 +540,7 @@ class FastSheet:
             if v is None or v == b"":
                 out.append("" if typ in (b"inlineStr", b"str") and v is not None else None); continue
             if typ == b"s":
-                out.append(self._strings()[int(v)])
+                out.append(self.wb.worksheets[0]._shared_strings[int(v)])
             elif typ in (b"inlineStr", b"str"):
                 if (typ == b"inlineStr") == (tag == b"v") or b"\r" in v or b"_x" in v:
                     raise NotFast
@@ -556,12 +552,9 @@ class FastSheet:
             elif typ in (None, b"n") and tag == b"v":
                 s = v.decode()
                 num = float(s) if re.search("[.eE]", s) else int(s)
-                if style and style != b"0":
-                    if not hasattr(self, "_ds"):
-                        self._ds = self._date_styles()
-                    if int(style) in self._ds[0]:
-                        from openpyxl.utils.datetime import from_excel
-                        num = from_excel(num, timedelta=int(style) in self._ds[1])
+                if style and int(style) in self.wb._date_formats:
+                    from openpyxl.utils.datetime import from_excel
+                    num = from_excel(num, self.wb.epoch, timedelta=int(style) in self.wb._timedelta_formats)
                 out.append(num)
             else:
                 raise NotFast
@@ -590,6 +583,8 @@ class FastSheet:
             cols.append((vals, codes, len(hit) > 0))
         while cols and not cols[-1][2]:
             cols.pop()
+        if not cols:
+            raise NotFast
         if header is None:
             names, start = list(range(len(cols))), 0
         else:
@@ -612,6 +607,8 @@ class FastSheet:
         """等同以 openpyxl 逐列取值後 pd.DataFrame(rows, columns=標題)。"""
         if int(self.row_no[0]) != 1 or int(self.row_no[-1]) != self.n:
             raise NotFast
+        if not any(uniq[codes[-1]] for uniq, codes in self.cols):
+            raise NotFast                                  # 資料下方只有列高等設定的空列，不可算成資料
         out, names = {}, []
         for i, (uniq, codes) in enumerate(self.cols):
             vals = self.values(uniq)
@@ -624,8 +621,13 @@ class FastSheet:
 
 @functools.lru_cache(maxsize=1)
 def _open_zip(path, _stamp):
+    """整檔讀入記憶體；並以 openpyxl 開啟一次(唯讀，不讀資料列)：取得共用字串與日期樣式，毀損的檔案也在此現形。"""
+    from openpyxl import load_workbook
     with open(path, "rb") as fh:
-        return zipfile.ZipFile(io.BytesIO(fh.read()))
+        data = fh.read()
+    z = zipfile.ZipFile(io.BytesIO(data))
+    z.wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    return z
 
 
 def fast_read_excel(path, sheet_name, header=0, nrows=None):
@@ -637,6 +639,8 @@ def fast_read_excel(path, sheet_name, header=0, nrows=None):
         df = FastSheet(z, _sheet_parts(z)[sheet_name], nrows).frame_like_read_excel(header)
         PROGRESS.row(len(df))
         return df
+    except MemoryError:                                   # 原路徑需要更多記憶體，不必再試
+        raise
     except Exception:                                     # 快速路徑的任何問題都不影響產製：改走原路徑
         return None
 
@@ -733,7 +737,8 @@ class _ParallelDeflate:
 
 
 def save_book(wb, path, big=None):
-    """等同 wb.save(path)；big={分頁名稱: (列數含標題, 產生資料列 XML 的迭代器)} 的分頁只有標題列在記憶體，其餘直接寫出。"""
+    """等同 wb.save(path)，但先在記憶體完成再寫檔：中途失敗(如記憶體不足)時不會毀掉原有檔案。
+    big={分頁名稱: (列數含標題, 產生資料列 XML 的迭代器)} 的分頁只有標題列在記憶體，其餘直接寫出。"""
     from concurrent.futures import ThreadPoolExecutor
     from openpyxl.writer.excel import ExcelWriter
     from openpyxl.worksheet._writer import WorksheetWriter
@@ -755,7 +760,7 @@ def save_book(wb, path, big=None):
             head = re.sub(rb'(<dimension ref="A1:[A-Z]+)\d+"', rb'\g<1>%d"' % last, head, count=1)
             info = zipfile.ZipInfo(ws.path[1:], time.localtime()[:6]); info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o600 << 16
-            with self._archive.open(info, "w", force_zip64=last > 1_000_000) as fh:
+            with self._archive.open(info, "w", force_zip64=last > 500_000) as fh:
                 if hasattr(fh, "_compressor"):
                     fh._compressor = _ParallelDeflate(pool, 6)
                 fh.write(head)
@@ -765,10 +770,13 @@ def save_book(wb, path, big=None):
                 fh.write(b"</sheetData>" + tail)
             self.manifest.append(ws)
 
+    done = io.BytesIO()
     with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool, \
-            zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, allowZip64=True, compresslevel=6) as z:
+            zipfile.ZipFile(done, "w", zipfile.ZIP_DEFLATED, allowZip64=True, compresslevel=6) as z:
         wb.properties.modified = datetime.datetime.now(tz=datetime.timezone.utc).replace(tzinfo=None)
         Writer(wb, z).save()
+    with open(path, "wb") as fh:
+        fh.write(done.getbuffer())
 
 
 def _loaded_cells(fs, ws, check=False):
@@ -806,13 +814,23 @@ def _old_rows(fs, first, ws=None):
 
 def fast_load(path, names):
     """載入既有匯出檔，但 names 兩張明細只載入標題列；回傳 (活頁簿, {名稱: (DataFrame, 產生既有資料列 XML 的函式)})，不適用時 None。"""
-    if not FAST:
+    if not FAST or not path.lower().endswith((".xlsx", ".xlsm")):
         return None
     try:
         from openpyxl import load_workbook
         z = _open_zip(path, os.path.getmtime(path)); _open_zip.cache_clear()
         parts = _sheet_parts(z)
         out, stub = {}, {}
+        for n in names:
+            raw = z.read(parts[n])
+            stub[parts[n]] = raw[:raw.index(b"</row>") + 6] + raw[raw.rindex(b"</sheetData>"):]
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as w:
+            for i in z.infolist():
+                w.writestr(i.filename, stub[i.filename] if i.filename in stub else z.read(i))
+        wb = load_workbook(buf)
+        if any(wb[n].max_row > 1 for n in names):          # 資料列上有註解/超連結等附加物件 → 完整載入以保留
+            raise NotFast
         for n in names:
             fs = FastSheet(z, parts[n])
             first = fs.raw.find(b"</row>", fs.a) + 6
@@ -821,20 +839,15 @@ def fast_load(path, names):
                       not any(re.match(rb' s="| t="s"|(?! t=)', u) for uq, cd in fs.cols
                               for u in (uq[k] for k in pd.unique(cd[1:])) if u))
             out[n] = (df, functools.partial(_old_rows, fs, first))
-            stub[parts[n]] = fs.raw[:first] + fs.raw[fs.b:]
             PROGRESS.row(len(df))
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w") as w:
-            for i in z.infolist():
-                w.writestr(i.filename, stub[i.filename] if i.filename in stub else z.read(i))
-        wb = load_workbook(buf)
-        if any(wb[n].max_row > 1 for n in names):          # 資料列上有註解/超連結等附加物件 → 完整載入以保留
-            raise NotFast
         for n in names:                                    # 先轉換一次片段，有不支援的內容就在此改走原路徑
             out[n][1].keywords["ws"] = wb[n]
             _loaded_cells(out[n][1].args[0], wb[n], check=True)
         return wb, out
+    except MemoryError:
+        raise
     except Exception:                                     # 同上：改以 openpyxl 完整載入
+        PROGRESS.count = 0
         return None
 
 
@@ -1237,9 +1250,10 @@ def main():
         _fast = fast_read_excel(rp, sheet_name, header)
         if _fast is not None:
             return _fast
-        note_slow(rp, sheet_name)
         try:
-            return pd.read_excel(rp, sheet_name=sheet_name, engine=_eng(rp), header=header)
+            _slow = pd.read_excel(rp, sheet_name=sheet_name, engine=_eng(rp), header=header)
+            note_slow(rp, sheet_name)
+            return _slow
         except ValueError as e:
             if "not found" in str(e).lower() or "worksheet" in str(e).lower():
                 try:
@@ -1819,7 +1833,7 @@ def main():
                 for a, b_ in zip(k.tolist(), v.tolist()):
                     if a and b_:
                         got.setdefault(cs[0][1][a - 1], []).append(str(cs[1][1][b_ - 1]))
-            vals = _pairs[key, d].get(value, [])
+            vals = list(dict.fromkeys(_pairs[key, d].get(value, [])))      # 數字 321 與文字 321 視為同一項
             return order_cards(vals) if d == "會員卡別" else sorted(vals)
 
         regions = [r for r in lists["區域"] if r != "全部"]        # 與清單 F 欄(rows3..)同序
@@ -2005,9 +2019,9 @@ def main():
         from openpyxl import load_workbook
         PROGRESS.stage(-3)
         _fast = fast_load(OUTPUT_FILE, ("滿意度明細", "原因明細"))
+        wb = _fast[0] if _fast else load_workbook(OUTPUT_FILE)
         if not _fast:
             note_slow(OUTPUT_FILE, "既有明細")
-        wb = _fast[0] if _fast else load_workbook(OUTPUT_FILE)
         PROGRESS.stage(-2)
         # 舊版成品含「分析圖表」頁籤，現已不再提供 → 一併移除
         if "分析圖表" in wb.sheetnames:
@@ -2882,10 +2896,11 @@ def run_job(conn, env):
             main()
     except SystemExit:
         pass                                   # DATA_ONLY 模式以 sys.exit(0) 結束，視為正常完成
-    except MemoryError:
+    except (MemoryError, SystemError):         # SystemError：記憶體不足時套件內部可能回報的形式
         error = "記憶體不足，請關閉其他程式後再試一次。"
     except Exception as e:  # noqa
-        error = str(e) or e.__class__.__name__
+        error = ("記憶體不足，請關閉其他程式後再試一次。" if "can't start new thread" in str(e)
+                 else str(e) or e.__class__.__name__)
     conn.send(("done", error))
     conn.close()
 

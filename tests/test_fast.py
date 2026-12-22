@@ -4,6 +4,7 @@ import datetime as dt
 import random
 import re
 import zipfile
+from pathlib import Path
 
 import openpyxl
 import pandas as pd
@@ -162,3 +163,144 @@ def test_cleaned_copy_is_saved_and_reusable(both, tmp_path):
     saved = tmp_path / "raw" / "全球顧客滿意度 (MAY2026)_cleaned.xlsx"
     again = both([str(saved)], "again", EVA_CLEAN="auto")[1]
     assert parts(out) == parts(again)
+
+
+# ============================ v3.4.0 覆核時找到的差異 ============================
+def edit(paths, change):
+    for p in paths:
+        wb = openpyxl.load_workbook(p)
+        change(wb)
+        wb.save(p)
+
+
+def rezip(src, dst, change):
+    with zipfile.ZipFile(src) as a, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as b:
+        for n in a.namelist():
+            data = change(n, a.read(n))
+            if data is not None:
+                b.writestr(n, data)
+    return str(dst)
+
+
+def test_number_and_text_of_the_same_option(both, tmp_path):
+    """機型 321 在 Excel 被轉成數字後，連動下拉不可出現兩個 321。"""
+    a = kit.write_export(tmp_path / "a.xlsx", [survey(i, aircraft="321", scores={14: 1}) for i in range(1, 4)])
+    b = kit.write_export(tmp_path / "b.xlsx", [survey(9, aircraft="321", scores={14: 1})])
+    old = both([a], "full")
+    edit(old, lambda wb: wb["滿意度明細"].__setitem__("G2", 321))
+    out = both([b], "upd", "DATA_ONLY", old)[1]
+    assert kit.structure(out)["具名清單"]["型_1"].count("321") == 1
+
+
+def test_formatted_empty_rows_below_the_data(both, tmp_path):
+    """資料下方有設定列高的空列時，新資料仍須緊接在資料後面。"""
+    a, b, c = (kit.write_export(tmp_path / f"{i}.xlsx", [survey(i, scores={14: 1})]) for i in (1, 2, 3))
+    old = both([a], "full")
+
+    def heights(wb):
+        for r in range(2, 31):
+            wb["滿意度明細"].row_dimensions[r].height = 20
+    edit(old, heights)
+    out = both([c], "u2", "DATA_ONLY", both([b], "u1", "DATA_ONLY", old))[1]
+    assert [r[0].value for r in openpyxl.load_workbook(out)["滿意度明細"].iter_rows(min_row=2, max_row=4)] == [1, 2, 3]
+
+
+def test_default_style_is_a_date(both, tmp_path):
+    a = kit.write_export(tmp_path / "a.xlsx", [survey(1, scores={14: 1})])
+    odd = rezip(a, tmp_path / "odd.xlsx", lambda n, d: re.sub(rb'(<cellXfs[^>]*><xf [^>]*?numFmtId=)"0"', rb'\1"14"', d)
+                if n == "xl/styles.xml" else d)
+    MOD.FAST = True
+    assert MOD.fast_read_excel(odd, kit.SAT_SHEET) is None
+
+
+@pytest.mark.parametrize("part", ["docProps/core.xml", "xl/styles.xml", "[Content_Types].xml", "tail"])
+def test_damaged_input_is_still_refused(tmp_path, monkeypatch, part):
+    """毀損的來源檔須像以前一樣報錯，且不動到既有報表。"""
+    a = kit.write_export(tmp_path / "a.xlsx", [survey(1, scores={14: 1})])
+    if part == "tail":
+        bad = rezip(a, tmp_path / "bad.xlsx", lambda n, d: d + b"<junk" if "sheet1" in n else d)
+        MOD.FAST = True
+        assert MOD.fast_read_excel(bad, kit.SAT_SHEET) is None
+        return
+    bad = rezip(a, tmp_path / "bad.xlsx", lambda n, d: b"garbage" if n == part else d)
+    out = tmp_path / "o.xlsx"
+    out.write_bytes(b"keep")
+    errors = []
+    for fast in (False, True):
+        monkeypatch.setattr(MOD, "FAST", fast)
+        with pytest.raises(Exception) as e:
+            kit.run_engine(bad, out)
+        errors.append((type(e.value), str(e.value)))
+    assert errors[0] == errors[1] and out.read_bytes() == b"keep"
+
+
+def test_header_beyond_the_scanned_rows(tmp_path, monkeypatch):
+    """標題列在第 15 列之後(空白列未寫入檔案)：掃描範圍以實際列號計。"""
+    wb = openpyxl.Workbook()
+    wb.active.title = "S"
+    wb.active["A1"] = "x"
+    wb.active["A20"], wb.active["B20"] = "題號", "分數"
+    wb.save(tmp_path / "h.xlsx")
+    MOD.FAST = True
+    got = MOD.fast_read_excel(str(tmp_path / "h.xlsx"), "S", None, nrows=15)
+    pd.testing.assert_frame_equal(got, pd.read_excel(tmp_path / "h.xlsx", header=None, nrows=15, engine="openpyxl"))
+
+
+def test_update_of_other_extension_is_refused_as_before(tmp_path):
+    a = kit.write_export(tmp_path / "a.xlsx", [survey(1, scores={14: 1})])
+    kit.run_engine(a, tmp_path / "o.xls")
+    with pytest.raises(openpyxl.utils.exceptions.InvalidFileException):
+        kit.run_engine(a, tmp_path / "o.xls", "DATA_ONLY")
+
+
+@pytest.mark.parametrize("mode", ["FULL", "DATA_ONLY"])
+def test_failure_while_saving_keeps_the_existing_report(tmp_path, monkeypatch, mode):
+    """儲存途中記憶體不足：既有報表須原封不動。"""
+    a = kit.write_export(tmp_path / "a.xlsx", [survey(1, scores={14: 1})])
+    b = kit.write_export(tmp_path / "b.xlsx", [survey(2, scores={14: 1})])
+    out = tmp_path / "o.xlsx"
+    kit.run_engine(a, out)
+    before = out.read_bytes()
+
+    def fail(*a, **k):
+        raise MemoryError
+        yield
+    monkeypatch.setattr(MOD, "FAST", True)
+    monkeypatch.setattr(MOD, "rows_xml", fail)
+    with pytest.raises(MemoryError):
+        kit.run_engine(b, out, mode)
+    assert out.read_bytes() == before
+
+
+def as_excel_saves(src, dst):
+    """把內嵌文字改成 Excel 存檔時使用的共用字串表。"""
+    table = {}
+
+    def share(m):
+        return b't="s"><v>%d</v></c>' % table.setdefault(m[1], len(table))
+
+    def change(n, d):
+        if n.startswith("xl/worksheets/sheet"):
+            return re.sub(rb't="inlineStr"><is>(<t[^>]*>[^<]*</t>)</is></c>', share, d)
+        if n == "[Content_Types].xml" and b"sharedStrings" not in d:
+            d = d.replace(b"</Types>", b'<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.'
+                          b'openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>')
+        return None if n == "xl/sharedStrings.xml" else d
+    rezip(src, dst, change)
+    with zipfile.ZipFile(dst, "a", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/sharedStrings.xml", b'<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                   + b"".join(b"<si>%s</si>" % t for t in table) + b"</sst>")
+    return str(dst)
+
+
+def test_files_saved_by_excel_use_the_fast_path(both, tmp_path):
+    a = kit.write_export(tmp_path / "a.xlsx", random_surveys(1, 20))
+    b = kit.write_export(tmp_path / "b.xlsx", random_surveys(50, 20, months=(6,)))
+    old = both([a], "full")
+    xl = [Path(as_excel_saves(p, tmp_path / f"xl{i}.xlsx")) for i, p in enumerate(old)]
+    out = both([b], "upd", "DATA_ONLY", xl)[1]
+    assert ("fast_load", True) in both.used
+    assert kit.diff(kit.snapshot(out), kit.snapshot(both([b], "ref", "DATA_ONLY", old)[1])) == []
+    src = as_excel_saves(a, tmp_path / "in.xlsx")
+    assert parts(both([src], "xl_in")[1]) == parts(old[1])
+    assert both.used and all(ok for _, ok in both.used)

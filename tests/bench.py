@@ -68,7 +68,7 @@ def main():
                   for m in (1, 2, 3)]
         first, base = {}, None
         for i, ver in enumerate(a.versions):
-            folder = Path(ver).resolve()
+            folder = kit.REPO if ver == "." else Path(ver).resolve()
             if not (folder / "build_dashboard.py").exists():
                 folder = tmp / f"v{i}"
                 folder.mkdir()
