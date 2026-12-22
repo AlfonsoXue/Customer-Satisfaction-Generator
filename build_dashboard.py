@@ -131,7 +131,7 @@ def main():
 
     # ============================ 更新行為開關 (可自行切換) ============================
     # 當「成品檔已存在」且未加 --rebuild 時，重跑本程式的行為由 UPDATE_MODE 決定：
-    #   "DATA_ONLY" → 僅刷新『滿意度明細』『原因明細』兩張明細，並同步更新『清單』類別欄與
+    #   "DATA_ONLY" → 僅刷新『滿意度明細』『原因明細』兩張明細，並同步更新標題之資料期間、『清單』類別欄與
     #                 各分頁下拉選單範圍；其餘分析頁之人工維護(備註、目標值編修等)一律保留。
     #   "FULL"      → 以最新資料【重建所有頁籤】(等同全新建檔)；目標值取 EVA_TARGETS 或程式預設，
     #                 不保留 Excel 內對分析頁的人工編輯。
@@ -737,22 +737,38 @@ def main():
     # ---- 由資料自動判定「資料期間」範圍(可跨多年月)，供檔名與標題動態使用 ----
     _EN_MONTHS = {"1":"JAN","2":"FEB","3":"MAR","4":"APR","5":"MAY","6":"JUN",
                   "7":"JUL","8":"AUG","9":"SEP","10":"OCT","11":"NOV","12":"DEC"}
-    _per = sat[["搭機年度", "搭機月份"]].drop_duplicates().copy()
-    _per["_y"] = pd.to_numeric(_per["搭機年度"], errors="coerce").fillna(0).astype(int)
-    _per["_m"] = pd.to_numeric(_per["搭機月份"], errors="coerce").fillna(0).astype(int)
-    _per = _per.sort_values(["_y", "_m"])
-    _first, _last = _per.iloc[0], _per.iloc[-1]
-    N_PERIODS = len(_per)
-    if N_PERIODS == 1:
-        PERIOD_TW       = f"{_last['搭機年度']} 年 {_last['搭機月份']} 月"
-        PERIOD_TW_TIGHT = f"{_last['搭機年度']}年{_last['搭機月份']}月"
-        PERIOD_EN       = f"{_EN_MONTHS.get(str(_last['_m']), _last['搭機月份'])} {_last['搭機年度']}"
-    else:
-        PERIOD_TW       = (f"{_first['搭機年度']} 年 {_first['搭機月份']} 月 ～ "
-                           f"{_last['搭機年度']} 年 {_last['搭機月份']} 月（共 {N_PERIODS} 個月別）")
-        PERIOD_TW_TIGHT = f"{_first['搭機年度']}年{_first['搭機月份']}月～{_last['搭機年度']}年{_last['搭機月份']}月"
-        PERIOD_EN       = (f"{_EN_MONTHS.get(str(_first['_m']), _first['搭機月份'])} {_first['搭機年度']} – "
-                           f"{_EN_MONTHS.get(str(_last['_m']), _last['搭機月份'])} {_last['搭機年度']}")
+
+    def period_labels(df):
+        """由明細資料推導資料期間文字，回傳 (中文, 中文緊湊, 英文, 月別數)。"""
+        per = df[["搭機年度", "搭機月份"]].drop_duplicates().copy()
+        per["_y"] = pd.to_numeric(per["搭機年度"], errors="coerce").fillna(0).astype(int)
+        per["_m"] = pd.to_numeric(per["搭機月份"], errors="coerce").fillna(0).astype(int)
+        if (per["_y"] > 0).any():
+            per = per[per["_y"] > 0]                  # 略過年度空白的列
+        per = per.sort_values(["_y", "_m"])
+        first, last, n = per.iloc[0], per.iloc[-1], len(per)
+        tw = lambda r: f"{r['搭機年度']} 年 {r['搭機月份']} 月"
+        tight = lambda r: f"{r['搭機年度']}年{r['搭機月份']}月"
+        en = lambda r: f"{_EN_MONTHS.get(str(r['_m']), r['搭機月份'])} {r['搭機年度']}"
+        if n == 1:
+            return tw(last), tight(last), en(last), n
+        return (f"{tw(first)} ～ {tw(last)}（共 {n} 個月別）", f"{tight(first)}～{tight(last)}",
+                f"{en(first)} – {en(last)}", n)
+
+    PERIOD_TW, PERIOD_TW_TIGHT, PERIOD_EN, N_PERIODS = period_labels(sat)
+
+    def overview_rows(sdf, n_reasons, n_surveys, period_tw):
+        """「使用說明」資料概況之各列(標題, 內容)；FULL 建立與 DATA_ONLY 更新共用。"""
+        return [
+            ("資料期間", period_tw),
+            ("問卷回覆份數", f"{n_surveys:,} 份"),
+            ("評分紀錄筆數", f"{len(sdf):,} 筆"),
+            ("3分以下原因填答", f"{n_reasons:,} 筆"),
+            ("涵蓋服務項目", "報到櫃檯、貴賓室人員、貴賓室環境、登機服務、客艙清潔(共5項)"),
+            ("涵蓋起飛城市", f"{sdf['起飛城市'].nunique()} 個航站（歸併為 {sdf['區域'].nunique()} 大區域）"),
+            ("涵蓋班機編號", f"{sdf['班機編號'].nunique()} 個班次"),
+            ("涵蓋旅客國籍", f"{sdf['國籍'].nunique()} 國"),
+        ]
 
     OUTPUT_NAME = "EVA_旅客滿意度互動分析_全期間.xlsx" if N_PERIODS > 1 else f"EVA_旅客滿意度互動分析_{PERIOD_TW_TIGHT}.xlsx"
     # 匯出路徑優先序：環境變數 EVA_OUTPUT_FILE(GUI 用) > 命令列第 2 參數 > 預設(資料庫根目錄 / 自動檔名)
@@ -1013,7 +1029,47 @@ def main():
                         dv.formula1 = f"'清單'!${letters}$2:${letters}${_new_end[letters]}"
                         _dv_changes += 1
 
+        # ---- 同步更新各分頁標題之資料期間與概況數字(依累積後資料)；只替換期間/數字，其餘文字保留 ----
+        _p_tw, _p_tight, _p_en, _ = period_labels(_comb_sat)
+        _n_survey = _comb_sat["問卷編號"].astype(str).nunique()
+        _RE_TW = r"\d{4} 年 \d{1,2} 月(?: ～ \d{4} 年 \d{1,2} 月（共 \d+ 個月別）)?"
+        _RE_TIGHT = r"\d{4}年\d{1,2}月(?:～\d{4}年\d{1,2}月)?"
+        _RE_EN = r"\([A-Z0-9]{1,3} \d{4}(?: – [A-Z0-9]{1,3} \d{4})?\)"
+        _title_rules = [
+            ("使用說明", "B4", [(_RE_TW, _p_tw)]),
+            ("互動查詢", "A3", [(_RE_TW, _p_tw), (_RE_EN, f"({_p_en})")]),
+            ("年度目標達成", "B2", [(_RE_TIGHT, _p_tight)]),
+            ("問卷項目總覽", "B2", [(_RE_TIGHT, _p_tight)]),
+        ]
+        for _sn, _addr, _rules in _title_rules:
+            _cell = wb[_sn][_addr] if _sn in wb.sheetnames else None
+            _ok = _cell is not None and isinstance(_cell.value, str)
+            for _pat, _new in _rules:
+                if _ok and re.search(_pat, _cell.value):
+                    _cell.value = re.sub(_pat, lambda _m, _new=_new: _new, _cell.value, count=1)
+                else:
+                    print(f"　⚠ 『{_sn}』{_addr} 找不到資料期間文字(可能已人工修改)，未更新。")
+        if "互動查詢" in wb.sheetnames:
+            for _row in wb["互動查詢"].iter_rows(max_row=5):
+                for _cell in _row:
+                    if isinstance(_cell.value, str) and "問卷回覆" in _cell.value and not _cell.value.startswith("="):
+                        _v = re.sub(r"問卷回覆 [\d,]+ 份", f"問卷回覆 {_n_survey:,} 份", _cell.value)
+                        _cell.value = re.sub(r"評分紀錄 [\d,]+ 筆", f"評分紀錄 {len(_comb_sat):,} 筆", _v)
+        if "使用說明" in wb.sheetnames:
+            _ov = dict(overview_rows(_comb_sat, len(_comb_rsn), _n_survey, _p_tw))
+            for _r in range(6, 20):
+                _k = wb["使用說明"].cell(row=_r, column=2).value
+                if _k in _ov and _k != "涵蓋服務項目":
+                    wb["使用說明"].cell(row=_r, column=3).value = _ov[_k]
+        # 舊檔「年度目標達成」只列出建檔當時的年度 → 有新年度時提示重建
+        if YSHEET in wb.sheetnames:
+            _listed = {str(wb[YSHEET].cell(row=_r, column=2).value) for _r in range(_Y_SC_R0, _Y_SC_R0 + 30)}
+            _absent = sorted(set(_comb_sat["搭機年度"].astype(str)) & _data_years - _listed)
+            if _absent:
+                print(f"　⚠ 『{YSHEET}』未列出 {'、'.join(_absent)} 年，請以 FULL(重建所有頁籤)重新產生一次。")
+
         wb.save(OUTPUT_FILE)
+        print(f"　已更新各分頁標題之資料期間：{_p_tw}")
         print(f"【更新模式：DATA_ONLY 增量更新】新增明細：滿意度 {_added_sat} 列、原因 {_added_rsn} 列"
               f"(略過已存在問卷 {_skip_q} 列)。")
         print(f"　以現有明細為準往下新增，重複問卷自動忽略；累積明細現為 滿意度 {ws_sat.max_row - 1} 列、"
@@ -1934,16 +1990,7 @@ def main():
 
     r = 6
     r = section(r, "一、資料概況")
-    overview = [
-        ("資料期間", f"{PERIOD_TW}"),
-        ("問卷回覆份數", f"{df1['問卷編號'].nunique():,} 份"),
-        ("評分紀錄筆數", f"{n_sat:,} 筆"),
-        ("3分以下原因填答", f"{n_rsn:,} 筆"),
-        ("涵蓋服務項目", "報到櫃檯、貴賓室人員、貴賓室環境、登機服務、客艙清潔(共5項)"),
-        ("涵蓋起飛城市", f"{sat['起飛城市'].nunique()} 個航站（歸併為 {sat['區域'].nunique()} 大區域）"),
-        ("涵蓋班機編號", f"{sat['班機編號'].nunique()} 個班次"),
-        ("涵蓋旅客國籍", f"{sat['國籍'].nunique()} 國"),
-    ]
+    overview = overview_rows(sat, n_rsn, df1["問卷編號"].nunique(), PERIOD_TW)
     for k, v in overview:
         ws0.cell(row=r, column=2, value=k).font = F(10.5, True)
         ws0.cell(row=r, column=2).fill = fill(EVA_LIGHT2); ws0.cell(row=r, column=2).border = thin_box

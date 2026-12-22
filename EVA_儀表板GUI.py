@@ -17,7 +17,7 @@ import sys
 
 APP_TITLE = "旅客滿意度互動儀表板產生器"
 APP_SUBTITLE = "EVA AIR  Passenger Satisfaction Interactive Dashboard Builder"
-APP_VER = "v2.5"
+APP_VER = "v2.6"
 
 # EVA 品牌色
 EVA_GREEN = "#009639"   # PANTONE 355C 長榮綠(主體色；C100 M0 Y100 K0)
@@ -664,7 +664,7 @@ def launch():
     radio_full = tk.Radiobutton(r2b, text="重建所有頁籤 (FULL)", value="FULL", variable=mode_var,
                                 bg=GREY, fg=INK, font=FONT, activebackground=GREY, selectcolor=FIELD, highlightthickness=0)
     radio_full.pack(side="left", padx=(4, 12))
-    radio_data = tk.Radiobutton(r2b, text="僅更新資料明細頁籤 (DATABASE_ONLY)", value="DATA_ONLY", variable=mode_var,
+    radio_data = tk.Radiobutton(r2b, text="僅更新資料明細與標題 (DATABASE_ONLY)", value="DATA_ONLY", variable=mode_var,
                                 bg=GREY, fg=INK, font=FONT, activebackground=GREY, selectcolor=FIELD, highlightthickness=0)
     radio_data.pack(side="left")
     r2t = tk.Frame(g2, bg=GREY); r2t.pack(fill="x", padx=8, pady=(0, 8))
