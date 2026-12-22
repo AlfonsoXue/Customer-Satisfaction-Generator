@@ -930,6 +930,66 @@ def main():
         ws.sheet_view.showGridLines = False
         return ws
 
+    # ---- 「清單」頁之月份清單與連動清單寫入器；全新建立與更新模式共用，避免兩邊內容不一致 ----
+    # 「區域以下」的維度 → 依所選區域連動(靜態具名清單 + INDIRECT)
+    DEP_DIMS = ["起飛城市", "班機編號", "機型", "艙等", "會員卡別", "國籍", "性別", "填答來源"]
+    DIMKEY = {"起飛城市": "城", "班機編號": "機", "機型": "型", "艙等": "艙",
+              "會員卡別": "卡", "國籍": "國", "性別": "性", "填答來源": "源"}   # 具名清單前綴
+    MONTH_PRESETS = [("全部", 1, 12), ("全年", 1, 12),
+                     ("Q1（1-3月）", 1, 3), ("Q2（4-6月）", 4, 6),
+                     ("Q3（7-9月）", 7, 9), ("Q4（10-12月）", 10, 12),
+                     ("上半年（1-6月）", 1, 6), ("下半年（7-12月）", 7, 12)]
+
+    def write_month_lists(wl, months):
+        """寫入月份下拉(M 欄：季度/半年/單月)與起訖月對照表(N=選項, O=起月, P=迄月)，回傳末列列號。
+        單月僅列資料中出現者，一律為數值，才能與明細的數值月份比對。"""
+        for r in range(2, len(MONTH_PRESETS) + 20):
+            for col in "MNOP":
+                wl[f"{col}{r}"] = None
+        table = MONTH_PRESETS + [(int(m),) * 3 for m in months if m != "全部"]
+        for col, head in (("M", "搭機月份(含季度)"), ("N", "月份選項"), ("O", "起月"), ("P", "迄月")):
+            wl[f"{col}1"] = head
+            wl[f"{col}1"].font = F(9, True, WHITE); wl[f"{col}1"].fill = fill(EVA_GREEN)
+        for i, (lbl, lo, hi) in enumerate(table, 2):
+            wl[f"M{i}"] = lbl
+            wl[f"N{i}"] = lbl; wl[f"O{i}"] = lo; wl[f"P{i}"] = hi
+        return len(table) + 1
+
+    def write_linked_lists(wb_, wl, sdf, lists):
+        """(重新)寫入依區域/城市連動之清單區塊(AN 欄起)與具名範圍，回傳 (區域數, 城市數)。"""
+        base_col = 40                   # 連動清單區塊起始欄(AN…)；避開既有 A–AK 欄
+        for row in wl.iter_rows(min_col=base_col):
+            for cell in row:
+                cell.value = None
+        prefixes = "|".join([*DIMKEY.values(), "機城"])
+        for name in [n for n in wb_.defined_names if re.fullmatch(rf"(?:{prefixes})_\d+", n)]:
+            del wb_.defined_names[name]
+        blocks = [0]
+
+        def _write_block(name, items):  # 以一欄寫入「全部+items」並建立具名範圍
+            col = get_column_letter(base_col + blocks[0]); blocks[0] += 1
+            wl[f"{col}1"] = name; wl[f"{col}1"].font = F(8, True, WHITE); wl[f"{col}1"].fill = fill(EVA_MID)
+            seq = ["全部"] + list(items)
+            for i, v in enumerate(seq, 2):
+                wl[f"{col}{i}"] = v
+            wb_.defined_names[name] = DefinedName(name, attr_text=f"清單!${col}$2:${col}${len(seq) + 1}")
+
+        def _vals(key, value, d):
+            return sorted(sdf.loc[sdf[key] == value, d].dropna().astype(str).unique())
+
+        regions = [r for r in lists["區域"] if r != "全部"]        # 與清單 F 欄(rows3..)同序
+        cities = [c for c in lists["起飛城市"] if c != "全部"]      # 與清單 E 欄(rows3..)同序
+        # 各依賴維度 × 區域：<前綴>_0=全部、<前綴>_<i>=第 i 區域實際出現的值
+        for d in DEP_DIMS:
+            _write_block(f"{DIMKEY[d]}_0", [v for v in lists[d] if v != "全部"])
+            for i, rg in enumerate(regions, 1):
+                _write_block(f"{DIMKEY[d]}_{i}", _vals("區域", rg, d))
+        # 班機編號【額外】依城市之清單(機城_0=全部、機城_<j>=第 j 城市之班機)，供「城市→班機」連動
+        _write_block("機城_0", [f for f in lists["班機編號"] if f != "全部"])
+        for j, ct in enumerate(cities, 1):
+            _write_block(f"機城_{j}", _vals("起飛城市", ct, "班機編號"))
+        return len(regions), len(cities)
+
     # ---- 模式判斷 ----
     # 成品不存在、或加 --rebuild / EVA_REBUILD=1、或 UPDATE_MODE="FULL" → 「全新建立」(重建所有分頁)。
     # 成品已存在、未指定 --rebuild，且 UPDATE_MODE="DATA_ONLY" → 「資料更新模式」(只換明細+清單下拉，保留人工維護)。
@@ -980,7 +1040,7 @@ def main():
         LISTS, REASON_LIST = build_lists(_comb_sat, _comb_rsn)
 
         # ---- 同步刷新「清單」分頁類別欄 + 各分頁下拉選單範圍(依累積後資料) ----
-        # 僅改寫類別值欄(A~L、R)與下拉來源範圍；完全不動條件轉換欄(AB~AF)與
+        # 僅改寫類別值欄(A~P、R)、連動清單(AN 欄起)與下拉來源/查表範圍；完全不動條件轉換欄(AB~AF)與
         # 最主要原因格線公式(U~Y)，分析分頁之人工維護亦不受影響。
         _list_cols = list(LISTS.keys())
         _cat_changes = _dv_changes = 0
@@ -1008,10 +1068,22 @@ def main():
             else:
                 print("　⚠ 原因選項項目數有異動，『問卷項目總覽』最主要原因格線未自動延展；")
                 print("　　如需同步，請執行：python build_dashboard.py --rebuild")
-            # (4) 重新指向所有分頁下拉(資料驗證)範圍 → 對應新清單長度
+            # (4) 月份下拉、連動清單，以及引用它們的查表公式範圍
+            _month_end = write_month_lists(wl, LISTS["搭機月份"])
+            _n_regions, _n_cities = write_linked_lists(wb, wl, _comb_sat, LISTS)
+            for _col, _pat, _rng in (("Q", r"\$N\$2:\$P\$\d+", f"$N$2:$P${_month_end}"),
+                                     ("Z", r"\$N\$2:\$P\$\d+", f"$N$2:$P${_month_end}"),
+                                     ("AK", r"\$F\$3:\$F\$\d+", f"$F$3:$F${2 + _n_regions}"),
+                                     ("AK", r"\$E\$3:\$E\$\d+", f"$E$3:$E${2 + _n_cities}")):
+                for r in range(2, wl.max_row + 1):
+                    _fx = wl[f"{_col}{r}"].value
+                    if isinstance(_fx, str) and _fx.startswith("="):
+                        wl[f"{_col}{r}"] = re.sub(_pat, lambda _m, _rng=_rng: _rng, _fx)
+            # (5) 重新指向所有分頁下拉(資料驗證)範圍 → 對應新清單長度
             _new_end = {get_column_letter(j): len(LISTS[key]) + 1
                         for j, key in enumerate(_list_cols, 1)}
             _new_end["R"] = len(REASON_LIST) + 1
+            _new_end["M"] = _month_end
             for ws_any in wb.worksheets:
                 dvs = getattr(ws_any, "data_validations", None)
                 if not dvs:
@@ -1076,8 +1148,13 @@ def main():
               f"原因 {ws_rsn.max_row - 1} 列。")
         print(f"　已依累積資料刷新『清單』類別欄({_cat_changes} 欄)與下拉範圍({_dv_changes} 處)；"
               f"分析分頁與人工維護維持原樣。")
-        print(f"　註：依區域連動之下拉(城市/班機/機型…)其選項清單於『重建(FULL)』時更新；如新增了"
-              f"區域別的新分類，請以 UPDATE_MODE=\"FULL\" 或 --rebuild 重建一次。")
+        # 分析表的列於建檔時固定，新分類不會自動加列 → 提示重建
+        for _sn, _d in (("城市排行", "起飛城市"), ("交叉分析", "機型"), ("交叉分析", "會員卡別")):
+            if _sn in wb.sheetnames:
+                _rows = {str(c.value) for c in wb[_sn]["B"]}
+                _new_vals = [v for v in LISTS[_d] if v != "全部" and v not in _rows]
+                if _new_vals:
+                    print(f"　⚠ 『{_sn}』未列出新的{_d}：{'、'.join(_new_vals)}；請以 FULL(重建所有頁籤)重新產生一次。")
         print(f"已儲存：{OUTPUT_FILE}")
         sys.exit(0)
 
@@ -1126,10 +1203,6 @@ def main():
     # 篩選條件主排序(所有頁籤一致)：構面→年度→月份→區域→城市→班機→機型→艙等→卡別→國籍→性別→來源
     MASTER_ORDER = ["構面", "搭機年度", "搭機月份", "區域", "起飛城市", "班機編號",
                     "機型", "艙等", "會員卡別", "國籍", "性別", "填答來源"]
-    # 「區域以下」的維度 → 依所選區域連動(靜態具名清單 + INDIRECT)
-    DEP_DIMS = ["起飛城市", "班機編號", "機型", "艙等", "會員卡別", "國籍", "性別", "填答來源"]
-    DIMKEY = {"起飛城市": "城", "班機編號": "機", "機型": "型", "艙等": "艙",
-              "會員卡別": "卡", "國籍": "國", "性別": "性", "填答來源": "源"}   # 具名清單前綴
     def _ord(dims):  # 依主排序排列維度子集
         return [d for d in MASTER_ORDER if d in dims]
 
@@ -1147,24 +1220,10 @@ def main():
     # ====== 搭機月份「季度/半年/單月」範圍篩選 ======================================
     # Excel 下拉無法真正複選；改以「預設期間」選項，將月份篩選一律視為「介於 起月～迄月」之範圍。
     # 月份於明細已存為兩位數文字("01".."12")，故可正確比大小。選項→(起,迄)以查表取得。
-    _months_actual = [m for m in LISTS["搭機月份"] if m != "全部"]          # [4,5,…](數值，僅資料中出現者)
-    MONTH_PRESETS = [("全部", 1, 12), ("全年", 1, 12),
-                     ("Q1（1-3月）", 1, 3), ("Q2（4-6月）", 4, 6),
-                     ("Q3（7-9月）", 7, 9), ("Q4（10-12月）", 10, 12),
-                     ("上半年（1-6月）", 1, 6), ("下半年（7-12月）", 7, 12)]
-    MONTH_DD = [p[0] for p in MONTH_PRESETS] + _months_actual               # 下拉顯示清單(含季度+單月)
-    ws_list["M1"] = "搭機月份(含季度)"; ws_list["M1"].font = F(9, True, WHITE); ws_list["M1"].fill = fill(EVA_GREEN)
-    for i, v in enumerate(MONTH_DD, 2):
-        ws_list[f"M{i}"] = v
-    MONTH_DV_RANGE = f"'清單'!$M$2:$M${len(MONTH_DD) + 1}"
-    # 選項→起訖月對照表(N=選項, O=起月, P=迄月，皆數值)；單月對應自身
-    _mtbl = MONTH_PRESETS + [(m, m, m) for m in _months_actual]
-    ws_list["N1"] = "月份選項"; ws_list["O1"] = "起月"; ws_list["P1"] = "迄月"
-    for col in ("N", "O", "P"):
-        ws_list[f"{col}1"].font = F(9, True, WHITE); ws_list[f"{col}1"].fill = fill(EVA_GREEN)
-    for i, (lbl, lo, hi) in enumerate(_mtbl, 2):
-        ws_list[f"N{i}"] = lbl; ws_list[f"O{i}"] = lo; ws_list[f"P{i}"] = hi
-    MONTH_TBL_RANGE = f"清單!$N$2:$P${len(_mtbl) + 1}"
+    # 清單與起訖月對照表由 write_month_lists 寫入(FULL/DATA_ONLY 共用)。
+    _month_end = write_month_lists(ws_list, LISTS["搭機月份"])
+    MONTH_DV_RANGE = f"'清單'!$M$2:$M${_month_end}"
+    MONTH_TBL_RANGE = f"清單!$N$2:$P${_month_end}"
     # 各頁(含互動查詢)之「起訖月」查找格：Q=起月, Z=迄月(以該頁月份輸入格查表)
     _MONTH_LH = {}                          # 索引(各頁 crit_col / "互動查詢") -> (起月參照, 迄月參照)
     _mlh_row = [1]
@@ -1373,33 +1432,12 @@ def main():
     # 為「區域以下」每個維度，預先建立『每區域該維度實際出現的值』之靜態具名清單(<前綴>_<區域序號>)，
     # 並以 MATCH 取得所選區域之序號、INDIRECT 拼出對應清單。全部為一般公式(無動態陣列/無非法字元)，
     # Excel 各版本皆接受、openpyxl 可正確寫出，不會被修復移除。所有頁籤共用這些具名清單。
-    _regions = [r for r in LISTS["區域"] if r != "全部"]              # 與清單 F 欄(rows3..)同序
-    _BASE_COL = 40                  # 連動清單區塊起始欄(AN…)；避開既有 A–AK 欄
-    _blk = [0]
-    def _write_block(name, items):  # 於清單以一欄寫入「全部+items」並建立具名範圍
-        col = get_column_letter(_BASE_COL + _blk[0]); _blk[0] += 1
-        ws_list[f"{col}1"] = name; ws_list[f"{col}1"].font = F(8, True, WHITE); ws_list[f"{col}1"].fill = fill(EVA_MID)
-        seq = ["全部"] + list(items)
-        for i, v in enumerate(seq, 2):
-            ws_list[f"{col}{i}"] = v
-        wb.defined_names[name] = DefinedName(name, attr_text=f"清單!${col}$2:${col}${len(seq) + 1}")
-    # 各依賴維度 × 區域 之具名清單：<前綴>_0=全部、<前綴>_<i>=第 i 區域實際出現的值
-    for d in DEP_DIMS:
-        k = DIMKEY[d]
-        _write_block(f"{k}_0", [v for v in LISTS[d] if v != "全部"])
-        for i, rg in enumerate(_regions, 1):
-            vals = sorted(sat.loc[sat["區域"] == rg, d].dropna().astype(str).unique())
-            _write_block(f"{k}_{i}", vals)
-    # 班機編號【額外】依城市之清單(機城_0=全部、機城_<j>=第 j 城市之班機)，供「城市→班機」連動
-    _all_cities2 = [c for c in LISTS["起飛城市"] if c != "全部"]
-    _write_block("機城_0", [f for f in LISTS["班機編號"] if f != "全部"])
-    for j, ct in enumerate(_all_cities2, 1):
-        vals = sorted(sat.loc[sat["起飛城市"] == ct, "班機編號"].dropna().astype(str).unique())
-        _write_block(f"機城_{j}", vals)
+    # 清單內容由 write_linked_lists 寫入(FULL/DATA_ONLY 共用)。
+    _n_regions, _n_cities = write_linked_lists(wb, ws_list, sat, LISTS)
 
     # 連動輔助格配置器(清單 AK 欄)：每個下拉所需的序號/名稱字串各佔一格，確保唯一
-    _REGION_LIST_RNG = f"清單!$F$3:$F${2 + len(_regions)}"
-    _CITY_LIST_RNG = f"清單!$E$3:$E${2 + len(_all_cities2)}"
+    _REGION_LIST_RNG = f"清單!$F$3:$F${2 + _n_regions}"
+    _CITY_LIST_RNG = f"清單!$E$3:$E${2 + _n_cities}"
     _akrow = [1]
     def _alloc_cell(formula):
         _akrow[0] += 1
