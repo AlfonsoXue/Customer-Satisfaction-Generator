@@ -17,7 +17,7 @@ import sys
 
 APP_TITLE = "旅客滿意度互動儀表板產生器"
 APP_SUBTITLE = "EVA AIR  Passenger Satisfaction Interactive Dashboard Builder"
-APP_VER = "v3.0"
+APP_VER = "v3.0.1"
 
 # EVA 品牌色
 EVA_GREEN = "#009639"   # PANTONE 355C 長榮綠(主體色；C100 M0 Y100 K0)
@@ -635,7 +635,7 @@ def launch():
     from tkinter import filedialog, messagebox
 
     import customtkinter as ctk
-    from PIL import Image
+    from PIL import Image, ImageTk
 
     # ---- 配色 / 字型 ----
     BG, CARD, LINE = "#F3F3F3", "#FFFFFF", "#E2E2E2"
@@ -662,17 +662,16 @@ def launch():
     win.geometry(f"860x{win_h}")
     win.minsize(760, 520)
 
-    app_icon = tk.PhotoImage(data=EVA_ICON_B64)
+    # 視窗/工作列圖示(長榮尾翼)；提供多種尺寸，避免縮小後模糊
+    _icon_src = Image.open(io.BytesIO(base64.b64decode(EVA_ICON_B64))).convert("RGBA")
+    app_icons = [ImageTk.PhotoImage(_icon_src.resize((n, n), Image.LANCZOS), master=win)
+                 for n in (128, 64, 48, 32, 24, 20, 16)]
 
     def set_icon(w):
-        """CustomTkinter 會在視窗建立後約 0.2 秒套用自己的圖示，故延後再設定一次。"""
-        def _apply():
-            try:
-                w.iconphoto(w is win, app_icon)
-            except Exception:
-                pass
-        _apply()
-        w.after(400, _apply)
+        # CustomTkinter 在 Windows 會於 0.2 秒後以 iconbitmap 套用自己的圖示，且優先於 iconphoto；
+        # 標記為「已自訂圖示」即不會套用。
+        w._iconbitmap_method_called = True
+        w.iconphoto(w is win, *app_icons)
     set_icon(win)
 
     def image(b64, height):
