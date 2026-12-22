@@ -12,7 +12,8 @@
 | `build_dashboard.py` | ✔ | 建表引擎（GUI 內部直接呼叫，**檔名不可改**） |
 | `EVA_Dashboard.spec` | 打包時 | PyInstaller 打包設定 |
 | `eva.ico` | 打包時 | 產生 .exe 的圖示（地球圖標） |
-| `build_exe.bat` | 打包時 | 一鍵打包成單機免安裝 .exe |
+| `build_exe.bat` | 打包時 | 一鍵打包成單機免安裝 .exe（雙擊執行） |
+| `build_exe.py` | 打包時 | 打包步驟，由 `build_exe.bat` 呼叫 |
 | `eva_logo_full.ico` | 選用 | 備選圖示（整條 logo 版） |
 
 > 引擎與 GUI 必須同資料夾；打包時連同 `eva.ico` 一起放齊。
@@ -76,7 +77,7 @@ pip install pandas openpyxl pillow msoffcrypto-tool pywin32
 ---
 
 ## 四、打包成單機免安裝 .exe
-把 `EVA_儀表板GUI.py`、`build_dashboard.py`、`EVA_Dashboard.spec`、`eva.ico`、`build_exe.bat` 放同一資料夾，**雙擊 `build_exe.bat`**。
+把 `EVA_儀表板GUI.py`、`build_dashboard.py`、`EVA_Dashboard.spec`、`eva.ico`、`build_exe.bat`、`build_exe.py` 放同一資料夾，**雙擊 `build_exe.bat`**。
 或手動執行（請用「模組」形式，避免 PATH 問題）：
 ```
 python -m PyInstaller --noconfirm EVA_Dashboard.spec
