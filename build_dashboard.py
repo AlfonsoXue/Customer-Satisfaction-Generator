@@ -1237,6 +1237,16 @@ def main():
             _write_block(f"機城_{j}", _vals("起飛城市", ct, "班機編號"))
         return len(regions), len(cities)
 
+    def fit_reason_column(ws_, names):
+        """「原因解析」待改善原因欄：欄寬依最長原因文字調整，且不換行(FULL/DATA_ONLY 共用)。"""
+        def _units(text):                              # 半形字以 1、全形字以 2 個欄寬單位估算
+            return sum(2 if ord(ch) > 0x2E7F else 1 for ch in str(text))
+        need = max([_units(n) for n in names if n] or [0]) + 2
+        ws_.column_dimensions["C"].width = min(255, max(40, need))
+        for r in range(6, 6 + len(names)):
+            ws_.cell(row=r, column=3).alignment = Alignment(horizontal="left", vertical="center", wrap_text=False)
+            ws_.row_dimensions[r].height = None        # 清除舊檔因換行而撐高的列高
+
     # ---- 標題尾翼標誌與「達標狀態」；全新建立與更新模式(升級舊檔)共用 ----
     def add_title_logos(wb_):
         """於各分頁的綠底標題列左側放置長榮尾翼標誌；已有圖片的分頁略過，不重複加入。"""
@@ -1397,8 +1407,7 @@ def main():
                 for i, v in enumerate(REASON_LIST, 2):
                     wl[f"T{i}"] = v
             else:
-                print("　⚠ 原因選項項目數有異動，『問卷項目總覽』最主要原因格線未自動延展；")
-                print("　　如需同步，請執行：python build_dashboard.py --rebuild")
+                print("　⚠ 出現新的待改善原因，『原因解析』等分頁尚未納入；請以 FULL(重建所有頁籤)重新產生一次。")
             # (4) 月份下拉、連動清單，以及引用它們的查表公式範圍
             _month_end = write_month_lists(wl, LISTS["搭機月份"])
             _n_regions, _n_cities = write_linked_lists(wb, wl, _comb_sat, LISTS)
@@ -1464,6 +1473,9 @@ def main():
                 _k = wb["使用說明"].cell(row=_r, column=2).value
                 if _k in _ov and _k != "涵蓋服務項目":
                     wb["使用說明"].cell(row=_r, column=3).value = _ov[_k]
+        if "原因解析" in wb.sheetnames:                 # 該頁原因清單在 N 欄(N6 起)
+            _names = [c.value for c in wb["原因解析"]["N"][5:] if c.value]
+            fit_reason_column(wb["原因解析"], _names)
         # 舊檔升級：加上標題尾翼標誌、「綜合滿意度等級」改為「達標狀態」
         add_title_logos(wb)
         if "互動查詢" in wb.sheetnames and wb["互動查詢"]["H10"].value == "綜合滿意度等級":
@@ -2140,7 +2152,6 @@ def main():
     ws5.sheet_view.showGridLines = False
     ws5.column_dimensions["A"].width = 3
     ws5.column_dimensions["B"].width = 6
-    ws5.column_dimensions["C"].width = 40
     ws5.column_dimensions["D"].width = 12
     ws5.column_dimensions["E"].width = 12
     ws5.merge_cells("B2:E2")
@@ -2190,6 +2201,7 @@ def main():
         for col in range(2, 6):
             ws5.cell(row=r, column=col).fill = fill(EVA_LIGHT2 if k % 2 == 0 else WHITE)
     last5 = 5 + len(REASON_LIST)
+    fit_reason_column(ws5, REASON_LIST)
     # 合計
     tr = last5 + 1
     ws5.cell(row=tr, column=3, value="合計").font = F(10, True)
