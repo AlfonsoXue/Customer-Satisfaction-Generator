@@ -1,4 +1,4 @@
-# EVA 旅客滿意度互動儀表板 — 桌面版使用與打包說明 (v3.3.1)
+# EVA 旅客滿意度互動儀表板 — 桌面版使用與打包說明 (v3.4.0)
 
 長榮航空 運航管理部 客運運務課
 將問卷原始匯出檔（`DataExport*.xlsx`）轉成具「資料驗證下拉、依區域連動、交叉分析、原因解析」的互動 Excel 儀表板。
@@ -28,7 +28,7 @@ python EVA_儀表板GUI.py
 
 需先安裝套件（僅這台）：
 ```
-pip install pandas openpyxl pillow msoffcrypto-tool pywin32 customtkinter==6.0.0
+pip install pandas openpyxl==3.1.5 pillow msoffcrypto-tool pywin32 customtkinter==6.0.0
 ```
 （`msoffcrypto-tool`：解開有密碼的檔案；`pywin32`：透過本機 Excel 解除權限保護，僅 Windows 可用）
 
@@ -133,3 +133,14 @@ python build_dashboard.py
 
 品牌樣式：EVA 綠 `#004D33`、Microsoft JhengHei、壹貳參肆 章節編號。
 公式採整欄固定範圍（列數增減自動連動），全程一般函式（無動態陣列），各版本 Excel 開啟不會出現修復訊息。
+
+---
+
+## 七、開發者：測試與基準測試
+```
+pip install pytest pytest-xdist hypothesis
+python -m pytest tests -n 3                              REM 完整測試(加 -m "not slow" 只跑快的)
+set EVA_BASELINE=279fed1                                 REM 之後執行測試時，另與指定版本整本比對
+python tests/bench.py 279fed1 .                          REM 與 v3.3.1 比較產製時間、記憶體與輸出是否相同
+```
+`tests/test_known_issues.py` 列出已知、尚未修正的錯誤。環境變數 `EVA_FAST=0` 可停用明細快速讀寫，改走原本較慢的路徑（結果相同）。

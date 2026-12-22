@@ -22,6 +22,11 @@ def test_export_without_any_low_score(build):
     build([survey(1)])
 
 
+@issue("起飛城市有空白、又有對照表沒有的新城市時，產製以難懂的 TypeError 中止", TypeError)
+def test_blank_city_together_with_unknown_city(build):
+    build([survey(1, city=None, scores={14: 1}), survey(2, city="ZZZ", scores={14: 1})])
+
+
 @issue("國籍等篩選欄為空白或 NA(納米比亞代碼會被 pandas 視為空值)時，pandas 3 會寫成空白格，"
        "「全部」的萬用字元 * 比對不到空白格，該筆評分從所有統計消失(pandas 2 會寫成文字 nan，仍計入)", when=int(pandas.__version__.split(".")[0]) >= 3)
 @pytest.mark.parametrize("nat", [None, "NA"], ids=["blank", "NA"])
@@ -88,6 +93,16 @@ def test_old_ctu_rows_get_the_new_region(build, old_engine):
     build([survey(1, city="CTU", scores={14: 1})], engine=old_engine("c7a5005"))
     out = build([survey(2, city="CTU", scores={14: 1})], mode="DATA_ONLY")
     assert kit.structure(out)["具名清單"].keys() >= {"城_1"} and "城_2" not in kit.structure(out)["具名清單"]
+
+
+@issue("使用者在明細頁加註欄位但沒有緊鄰資料時，更新以難懂的錯誤中止(緊鄰者正常)", pandas.errors.InvalidIndexError)
+def test_note_column_apart_from_the_data(build):
+    out = build([survey(1, scores={14: 1})])
+    wb = openpyxl.load_workbook(out)
+    ws = wb["滿意度明細"]
+    ws.cell(1, ws.max_column + 3).value = "我的備註"
+    wb.save(out)
+    build([survey(2, scores={14: 1})], mode="DATA_ONLY")
 
 
 @issue("勾選「一併保留子題（16.1 視為 16）」後，子題列的項目為空白，仍不計入任何分析，只增加「評分紀錄」筆數")

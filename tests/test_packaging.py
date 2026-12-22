@@ -70,7 +70,7 @@ def test_every_import_is_installed_by_build(source, monkeypatch):
     """4d21658：打包工具漏裝 pillow、msoffcrypto-tool、pywin32。"""
     text = BUILD.read_text(encoding="utf-8")
     installed = set(re.findall(r'"([\w-]+)(?:==[\w.]+)?"', text))
-    need = {PIP_NAME.get(m, m) for m in third_party(source)}
+    need = {PIP_NAME.get(m, m) for m in third_party(source)} - {"numpy"}      # numpy 為 pandas 必要相依，一併安裝
     assert need <= installed, need - installed
 
 

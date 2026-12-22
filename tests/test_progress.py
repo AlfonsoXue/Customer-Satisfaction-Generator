@@ -16,20 +16,23 @@ def checked(events, total):
     assert all(0 <= r <= 1 for r in ratios) and ratios == sorted(ratios)
     assert ratios[0] == 0 and ratios[-1] > 0.85
     gaps = [b - a for a, b in zip([0] + times, times + [total])]
-    assert max(gaps) < 0.25 * total, f"最長 {max(gaps):.1f} 秒沒有更新(共 {total:.1f} 秒)"
+    assert max(gaps) < max(0.25 * total, 0.3), f"最長 {max(gaps):.1f} 秒沒有更新(共 {total:.1f} 秒)"
     return list(dict.fromkeys(s for _, _, s in events))
 
 
 @pytest.mark.slow
-def test_progress_keeps_moving_through_every_stage(tmp_path):
+@pytest.mark.parametrize("fast, size", [(True, 14000), (False, 1400)], ids=["fast", "compatible"])
+def test_progress_keeps_moving_through_every_stage(tmp_path, monkeypatch, fast, size):
     """只計引擎本身的 CPU 時間(不含產生測試檔)，避免電腦忙碌時誤判。"""
+    monkeypatch.setattr(kit.load_module(kit.ENGINE), "FAST", fast)
+
     def run(files, mode="FULL"):
         events, t0 = [], time.process_time()
         kit.run_engine(files, tmp_path / "o.xlsx", mode,
                        progress=lambda r, s: events.append((time.process_time() - t0, r, s)))
         return checked(events, time.process_time() - t0)
     a, b, c = (kit.write_export(tmp_path / f"{i}.xlsx", s) for i, s in enumerate((
-        random_surveys(1, 1400, 1), random_surveys(1401, 700, 2, months=(6,)), random_surveys(5001, 700, 3, months=(7,)))))
+        random_surveys(1, size, 1), random_surveys(50001, size // 2, 2, months=(6,)), random_surveys(90001, size // 2, 3, months=(7,)))))
     assert run([a, b]) == ["讀取資料檔（1/2）", "讀取資料檔（2/2）", "建立分析頁籤", "儲存 Excel 檔"]
     assert run([c], "DATA_ONLY") == ["讀取資料檔（1/1）", "讀取既有匯出檔", "併入新資料", "儲存 Excel 檔"]
 

@@ -5,8 +5,8 @@ import subprocess
 import sys
 
 REQUIRED = ["EVA_儀表板GUI.py", "build_dashboard.py", "EVA_Dashboard.spec", "eva.ico"]
-PACKAGES = ["pyinstaller", "pandas", "openpyxl", "pillow", "msoffcrypto-tool",
-            "customtkinter==6.0.0"]          # 介面套件固定版本，避免新版改動影響畫面
+PACKAGES = ["pyinstaller", "pandas", "openpyxl==3.1.5", "pillow", "msoffcrypto-tool",
+            "customtkinter==6.0.0"]          # 固定版本：介面套件影響畫面；明細快速寫出依賴 openpyxl 內部寫檔流程
 if os.name == "nt":
     PACKAGES.append("pywin32")
 

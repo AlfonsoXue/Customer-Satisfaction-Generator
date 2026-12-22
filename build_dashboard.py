@@ -17,7 +17,7 @@ EVA Air Passenger Satisfaction Interactive Analysis Dashboard Generator
      儀表板提供「搭機年度」「搭機月份」下拉選單，可隨時回切到單一月別檢視。
   進階：亦可手動指定單一檔 → python build_dashboard.py 輸入檔.xlsx [輸出檔.xlsx]
 """
-import sys, os, glob, re, json, io, base64, contextlib, time, zipfile, pandas as pd
+import sys, os, glob, re, json, io, base64, contextlib, time, zipfile, zlib, collections, datetime, functools, gc, itertools, types, numpy as np, pandas as pd
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
@@ -354,7 +354,7 @@ class Progress:
     """依「各階段資料列數 × 實測每列耗時比重」換算整體進度，供 GUI 顯示百分比與剩餘時間。
     callback(整體比例 0~1, 階段名稱)；未提供 callback(命令列執行)時不做任何事。"""
     # 每列相對耗時(以約 30 萬列實測)：讀來源檔、讀既有匯出檔、建立頁籤/併入資料、儲存
-    READ, LOAD, BUILD, SAVE = 1.2, 1.7, 0.55, 1.05
+    READ, LOAD, BUILD, SAVE = 1.2, 1.2, 0.55, 0.6
 
     def __init__(self, callback=None):
         self.callback = callback
@@ -426,6 +426,430 @@ def count_rows(path):
     except (OSError, zipfile.BadZipFile, RuntimeError):
         pass
     return total or os.path.getsize(path) // 90
+
+
+# ============================ 大型明細快速讀寫 ============================
+# 明細動輒數十萬列，openpyxl 逐格建立物件是最大瓶頸；此區塊直接處理工作表 XML，並以「欄 × 不重複值」批次轉換。
+# 只處理有把握的格式；任何不符預期(公式、RichText、命名空間前綴、自訂列高/樣式…)一律回傳 None，
+# 由呼叫端改走原本的 pandas/openpyxl 路徑，結果相同、只是較慢。
+FAST = os.environ.get("EVA_FAST") != "0"                      # EVA_FAST=0：一律走原路徑(供比對/排除問題)
+_CELL_RX = re.compile(rb'\s*(?:s="(\d+)"\s*)?(?:t="(\w+)"\s*)?(?:/>|>\s*<(v|is>\s*<t)(?: xml:space="preserve")?(?:\s*/>|>([^<]*)</(?:v|t>\s*</is)>)\s*</c>)')
+_PLAIN_RX = re.compile(r"(?![=#])[^\x00-\x1f\ufffe\uffff\ud800-\udfff]*[^\s\x00-\x1f\ufffe\uffff\ud800-\udfff]")
+
+
+def note_slow(path, what):
+    """大型檔案無法走快速路徑時留下記錄，方便解釋為何這次較久。"""
+    if FAST and os.path.getsize(path) > 2_000_000:
+        print(f"　ℹ 「{what}」含特殊格式，改以相容模式讀取(結果相同，但需時較久)")
+
+
+def _mixes_bool(values):
+    """物件欄中是否有 True/False(與 1/0 視為相等，不可用不重複值合併)。"""
+    return getattr(values.dtype, "kind", "O") == "O" and any(isinstance(v, (bool, np.bool_)) for v in values)
+
+
+def by_unique(series, fn):
+    """逐元素函式 fn 只對不重複值計算一次再展開；結果等同 fn(series)。"""
+    if not FAST or len(series) < 5000 or _mixes_bool(series):
+        return fn(series)
+    codes, uniq = pd.factorize(series, use_na_sentinel=False)
+    res = fn(pd.Series(uniq, dtype=series.dtype)).take(codes)
+    res.index = series.index; res.name = series.name
+    return res
+
+
+class NotFast(Exception):
+    """此檔不適用快速路徑。"""
+
+
+def _sheet_parts(z):
+    """{工作表名稱: 活頁簿內路徑}"""
+    from xml.etree import ElementTree as ET
+    rel = {r.get("Id"): r.get("Target") for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
+    out = {}
+    for s in ET.fromstring(z.read("xl/workbook.xml")).iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}sheet"):
+        t = rel[s.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")]
+        out[s.get("name")] = t[1:] if t.startswith("/") else "xl/" + t
+    return out
+
+
+class FastSheet:
+    """工作表的欄式內容：每欄為 (不重複儲存格原文 list, 每列代碼陣列)。"""
+
+    def __init__(self, z, part, max_rows=None):
+        self.z, self._ss = z, None
+        if max_rows:                                      # 只看開頭數列(判斷標題列)
+            with z.open(part) as fh:
+                raw = fh.read(1 << 16)
+            a = raw.find(b"<sheetData>") + 11
+            ends = [m.end() for m in itertools.islice(re.finditer(b"</row>", raw), max_rows)]
+            b = ends[-1] if ends else 0
+            if a < 11 or (len(ends) < max_rows and b"</sheetData>" not in raw):
+                raise NotFast
+        else:
+            raw = z.read(part)
+            a, b = raw.find(b"<sheetData>") + 11, raw.rfind(b"</sheetData>")
+        if a < 11 or b < a:
+            raise NotFast
+        self.raw, self.a, self.b = raw, a, b
+        m = re.search(rb'<dimension ref="A1:([A-Z]+)\d+"', raw[:4096])
+        probe = [m[1]] if m else []
+        probe += re.findall(rb'<c r="([A-Z]+)\d', raw[a:min(b, a + 200000)])
+        from openpyxl.utils import column_index_from_string as ci
+        ncol = max([ci(c.decode()) for c in probe] or [0])
+        if not 0 < ncol <= 90:                            # re 一個樣式最多 100 組
+            raise NotFast
+        # 每格一組：r="…" 之後到 </c> 為止的原文(其內容於 values() 以 _CELL_RX 逐一驗證)
+        cell = rb'(?:<c r="%s\d++"([^>]*+>(?:\s*+<(?:v|is>\s*+<t)[^>]*+>(?:[^<]*+</(?:v|t>\s*+</is)>)?+\s*+</c>)?+)\s*+)?+'
+        rx = rb'<row r="(\d++)"([^>]*+)>\s*+' + b"".join(cell % get_column_letter(i).encode() for i in range(1, ncol + 1)) + rb"</row>"
+        if sys.version_info < (3, 11):                    # 3.11 起支援獨占量詞(較快)；舊版改用一般量詞，結果相同
+            rx = rx.replace(b"++", b"+").replace(b"*+", b"*").replace(b"?+", b"?")
+        rx = re.compile(rx)
+        rows = rx.findall(raw, a, b)
+        if not rows or len(rows) != raw.count(b"<row", a, b):
+            raise NotFast                                  # 有任何一列不符預期 → 不冒險
+        cols = list(zip(*rows)); del rows
+        rn = np.array(cols[0], dtype="S7").astype("int64")
+        if (np.diff(rn) <= 0).any():
+            raise NotFast
+        self.n, self.row_no, self.cols = len(rn), rn, []
+        for c in cols[1:]:                                # 第 0 項為列屬性，其後各欄
+            uniq = list(dict.fromkeys(c)); at = {u: i for i, u in enumerate(uniq)}
+            self.cols.append((uniq, np.fromiter(map(at.__getitem__, c), dtype=np.int32, count=len(c))))
+        self.attrs = self.cols.pop(0)
+
+    def _strings(self):
+        if self._ss is None:
+            from openpyxl.reader.strings import read_string_table
+            self._ss = read_string_table(self.z.open("xl/sharedStrings.xml"))
+        return self._ss
+
+    def _date_styles(self):
+        from openpyxl.styles.stylesheet import apply_stylesheet
+        wb = Workbook(); apply_stylesheet(self.z, wb)
+        if re.search(rb'date1904="(1|true)"', self.z.read("xl/workbook.xml")):
+            raise NotFast
+        return wb._date_formats, wb._timedelta_formats
+
+    def values(self, uniq):
+        """儲存格原文 → 與 openpyxl(data_only) 相同的 Python 值。"""
+        out = []
+        for u in uniq:
+            if not u:
+                out.append(None); continue
+            m = _CELL_RX.fullmatch(u)
+            if not m:
+                raise NotFast
+            style, typ, tag, v = m.groups()
+            if v is None or v == b"":
+                out.append("" if typ in (b"inlineStr", b"str") and v is not None else None); continue
+            if typ == b"s":
+                out.append(self._strings()[int(v)])
+            elif typ in (b"inlineStr", b"str"):
+                if (typ == b"inlineStr") == (tag == b"v") or b"\r" in v or b"_x" in v:
+                    raise NotFast
+                s = v.decode("utf-8")
+                if "&" in s:
+                    from xml.etree import ElementTree as ET
+                    s = ET.fromstring(f"<t>{s}</t>").text
+                out.append(s)
+            elif typ in (None, b"n") and tag == b"v":
+                s = v.decode()
+                num = float(s) if re.search("[.eE]", s) else int(s)
+                if style and style != b"0":
+                    if not hasattr(self, "_ds"):
+                        self._ds = self._date_styles()
+                    if int(style) in self._ds[0]:
+                        from openpyxl.utils.datetime import from_excel
+                        num = from_excel(num, timedelta=int(style) in self._ds[1])
+                out.append(num)
+            else:
+                raise NotFast
+        return out
+
+    def frame_like_read_excel(self, header):
+        """等同 pd.read_excel(engine="openpyxl", header=header)；型別推斷只看不重複值，再依代碼展開。"""
+        from pandas.io.parsers import TextParser
+        n_all = int(self.row_no[-1])
+        cols, last = [], 0
+        for uniq, codes in self.cols:
+            vals = []
+            for v in self.values(uniq):
+                if v is None:
+                    v = ""
+                elif isinstance(v, float) and v == int(v):
+                    v = int(v)
+                vals.append(v)
+            if n_all != self.n:                            # 略過未寫出的空白列
+                full = np.full(n_all, len(vals)); full[self.row_no - 1] = codes
+                vals.append(""); codes = full
+            blank = np.array([v == "" for v in vals], dtype=bool)
+            hit = np.flatnonzero(~blank[codes])
+            if len(hit):
+                last = max(last, int(hit[-1]) + 1)
+            cols.append((vals, codes, len(hit) > 0))
+        while cols and not cols[-1][2]:
+            cols.pop()
+        if header is None:
+            names, start = list(range(len(cols))), 0
+        else:
+            if last <= header:
+                raise NotFast
+            head = [vals[codes[header]] for vals, codes, _h in cols]
+            if len(head) < 2:
+                raise NotFast
+            names, start = list(TextParser([head, [0] * len(head)], header=0).read().columns), header + 1
+        out = {}
+        for i, (vals, codes, _h) in enumerate(cols):
+            codes = codes[start:last]
+            sub, uq = pd.factorize(codes)                  # 標題列的文字不可影響該欄型別
+            ser = TextParser([[vals[k], 0] for k in uq], header=None).read()[0] if len(uq) else pd.Series([], dtype=object)
+            out[i] = ser.take(sub).array
+        df = pd.DataFrame(out); df.columns = names
+        return df
+
+    def frame_raw(self):
+        """等同以 openpyxl 逐列取值後 pd.DataFrame(rows, columns=標題)。"""
+        if int(self.row_no[0]) != 1 or int(self.row_no[-1]) != self.n:
+            raise NotFast
+        out, names = {}, []
+        for i, (uniq, codes) in enumerate(self.cols):
+            vals = self.values(uniq)
+            names.append(vals[codes[0]])
+            sub, uq = pd.factorize(codes[1:])
+            out[i] = pd.DataFrame([(vals[k],) for k in uq])[0].take(sub).array if len(uq) else []
+        df = pd.DataFrame(out); df.columns = names
+        return df
+
+
+@functools.lru_cache(maxsize=1)
+def _open_zip(path, _stamp):
+    with open(path, "rb") as fh:
+        return zipfile.ZipFile(io.BytesIO(fh.read()))
+
+
+def fast_read_excel(path, sheet_name, header=0, nrows=None):
+    """pd.read_excel 的快速版；不適用時回傳 None。"""
+    if not FAST or not path.lower().endswith((".xlsx", ".xlsm")):
+        return None
+    try:
+        z = _open_zip(path, os.path.getmtime(path))
+        df = FastSheet(z, _sheet_parts(z)[sheet_name], nrows).frame_like_read_excel(header)
+        PROGRESS.row(len(df))
+        return df
+    except Exception:                                     # 快速路徑的任何問題都不影響產製：改走原路徑
+        return None
+
+
+def _cell_tail(value, ws, style=0, loaded=False):
+    """一個值寫成儲存格 XML 時，r="…" 之後的部分(與 openpyxl 輸出逐字相同)。
+    loaded=True：值來自既有檔案，文字一律視為文字(不因 = 開頭變公式)；沒有值也沒有樣式者不寫出，回傳 None。"""
+    st = f' s="{style}"' if style else ""
+    if type(value) is int and abs(value) < 10 ** 15:        # 更長的整數由 openpyxl 決定有效位數
+        return f'"{st} t="n"><v>{value}</v></c>'
+    if type(value) is str and len(value) < 32767 and _PLAIN_RX.fullmatch(value) and not value[0].isspace():
+        s = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        return f'"{st} t="inlineStr"><is><t>{s}</t></is></c>'
+    if loaded and value is None:
+        return f'"{st} t="n" />' if style else None
+    from openpyxl.cell._writer import etree_write_cell       # 公式、錯誤值、NaN、前後空白等 → 由 openpyxl 決定
+    from xml.etree import ElementTree as ET
+    got = []
+    from openpyxl.cell import Cell
+    c = Cell(ws, 1, 1)                                       # 不加入工作表，僅借用其樣式表(日期格式需登記)
+    if loaded and type(value) is str:
+        c._value, c.data_type = value, "s"
+    else:
+        c.value = value
+    etree_write_cell(types.SimpleNamespace(write=got.append), ws, c, styled=not loaded and c.has_style)
+    return '"' + st + ET.tostring(got[0], encoding="unicode").split('r="A1"', 1)[1]
+
+
+def frame_cells(df, ws):
+    """DataFrame → [(各不重複值的儲存格 XML, 每列代碼)]，供 rows_xml 使用。"""
+    cols = []
+    for j in range(len(df.columns)):
+        s = df.iloc[:, j]
+        arr = s.to_numpy(dtype=object) if s.dtype.kind not in "iu" else s.to_numpy()
+        if _mixes_bool(arr):
+            keys = pd.Series([None if v is None or v != v else (type(v).__name__, v) for v in arr], dtype=object)
+            codes, uniq = pd.factorize(keys); uniq = [k[1] for k in uniq]
+        else:
+            codes, uniq = pd.factorize(arr)
+        tails = [_cell_tail(v.item() if isinstance(v, np.generic) else v, ws) for v in uniq]
+        if (codes < 0).any():
+            tails.append(_cell_tail(arr[int(np.argmax(codes < 0))], ws))           # 代碼 -1 → 末項
+        cols.append((tails, codes))
+    return cols
+
+
+def rows_xml(cols, n, first_row, row_attrs=None, chunk=16384):
+    """逐批產生 n 列資料的 XML(bytes)。row_attrs=(各不重複列屬性文字, 每列代碼)。"""
+    letters = [get_column_letter(j + 1) for j in range(len(cols))]
+    arrs = [(None if None in tails else np.array(tails, dtype=object), tails, codes) for tails, codes in cols]
+    step = 3 * len(cols) + 2
+    for lo in range(0, n, chunk):
+        hi = min(n, lo + chunk)
+        nums = [str(r) for r in range(first_row + lo, first_row + hi)]
+        parts = [""] * (step * (hi - lo))
+        if row_attrs is None:
+            parts[0::step] = [f'<row r="{r}">' for r in nums]
+        else:
+            parts[0::step] = [f'<row r="{r}"{row_attrs[0][k]}>' for r, k in zip(nums, row_attrs[1][lo:hi].tolist())]
+        for j, (frag, tails, codes) in enumerate(arrs):
+            if frag is not None:
+                parts[1 + 3 * j::step] = [f'<c r="{letters[j]}'] * (hi - lo)
+                parts[2 + 3 * j::step] = nums
+                parts[3 + 3 * j::step] = frag[codes[lo:hi]].tolist()
+            else:                                          # 該欄有些列不寫出儲存格
+                parts[1 + 3 * j::step] = [f'<c r="{letters[j]}{r}{tails[k]}' if tails[k] is not None else ""
+                                          for r, k in zip(nums, codes[lo:hi].tolist())]
+        parts[step - 1::step] = ["</row>"] * (hi - lo)
+        yield "".join(parts).encode("utf-8")
+
+
+class _ParallelDeflate:
+    """以多執行緒分段壓縮(zlib 會釋放 GIL)，輸出仍是單一標準 deflate 串流。"""
+
+    def __init__(self, pool, level):
+        self.pool, self.level, self.jobs, self.buf = pool, level, collections.deque(), []
+        self.size = 0
+
+    def _job(self, data):
+        c = zlib.compressobj(self.level, zlib.DEFLATED, -15)
+        return c.compress(data) + c.flush(zlib.Z_SYNC_FLUSH)
+
+    def compress(self, data):
+        self.jobs.append(self.pool.submit(self._job, bytes(data)))
+        out = []
+        while self.jobs and (self.jobs[0].done() or len(self.jobs) > 8):
+            out.append(self.jobs.popleft().result())
+        return b"".join(out)
+
+    def flush(self):
+        out = [j.result() for j in self.jobs]
+        self.jobs.clear()
+        return b"".join(out) + zlib.compressobj(self.level, zlib.DEFLATED, -15).flush()
+
+
+def save_book(wb, path, big=None):
+    """等同 wb.save(path)；big={分頁名稱: (列數含標題, 產生資料列 XML 的迭代器)} 的分頁只有標題列在記憶體，其餘直接寫出。"""
+    from concurrent.futures import ThreadPoolExecutor
+    from openpyxl.writer.excel import ExcelWriter
+    from openpyxl.worksheet._writer import WorksheetWriter
+    big = big or {}
+
+    class Writer(ExcelWriter):
+        def write_worksheet(self, ws):
+            if ws.title not in big:
+                return super().write_worksheet(ws)
+            from openpyxl.drawing.spreadsheet_drawing import SpreadsheetDrawing
+            ws._drawing = SpreadsheetDrawing(); ws._drawing.charts, ws._drawing.images = ws._charts, ws._images
+            writer = WorksheetWriter(ws); writer.write()
+            ws._rels = writer._rels
+            with open(writer.out, "rb") as fh:
+                xml = fh.read()
+            writer.cleanup()
+            last, chunks = big[ws.title]
+            head, tail = xml.split(b"</sheetData>")
+            head = re.sub(rb'(<dimension ref="A1:[A-Z]+)\d+"', rb'\g<1>%d"' % last, head, count=1)
+            info = zipfile.ZipInfo(ws.path[1:], time.localtime()[:6]); info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o600 << 16
+            with self._archive.open(info, "w", force_zip64=last > 1_000_000) as fh:
+                if hasattr(fh, "_compressor"):
+                    fh._compressor = _ParallelDeflate(pool, 6)
+                fh.write(head)
+                for part in chunks:
+                    fh.write(part)
+                    PROGRESS.row(part.count(b"<row ") if PROGRESS.callback else 0)
+                fh.write(b"</sheetData>" + tail)
+            self.manifest.append(ws)
+
+    with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool, \
+            zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, allowZip64=True, compresslevel=6) as z:
+        wb.properties.modified = datetime.datetime.now(tz=datetime.timezone.utc).replace(tzinfo=None)
+        Writer(wb, z).save()
+
+
+def _loaded_cells(fs, ws, check=False):
+    """既有明細 → rows_xml 所需的欄片段與列屬性；樣式編號於儲存當下才向活頁簿登記(與 openpyxl 逐格寫出時相同)。"""
+    from openpyxl.worksheet.dimensions import RowDimension
+    if fs.own:
+        return None                                        # 原樣沿用，不需重組
+    ids = ws.parent._cell_styles
+    cols = []
+    for uniq, codes in fs.cols:
+        sub, used = pd.factorize(codes[1:])                    # 標題列獨有的內容不必處理
+        uniq, codes, tails = [uniq[k] for k in used], sub, []
+        for u, v in zip(uniq, fs.values(uniq)):
+            m = _CELL_RX.fullmatch(u) if u else None
+            tails.append(_cell_tail(v, ws, (int(m[1]) if check else ids.add(ids[int(m[1])])) if m and m[1] else 0, True))
+        cols.append((tails, codes))
+    attrs, (row_codes, used) = [], pd.factorize(fs.attrs[1][1:])
+    for a in (fs.attrs[0][k] for k in used):
+        d = {k: v for k, v in re.findall(r'([\w:]+)="([^"]*)"', a.decode()) if ":" not in k and k != "spans"}
+        if "s" in d:
+            raise NotFast
+        attrs.append("".join(f' {k}="{v}"' for k, v in dict(RowDimension(ws, **d)).items()) if d else "")
+    return cols, fs.n - 1, 2, (attrs, row_codes)
+
+
+def _old_rows(fs, first, ws=None):
+    """既有資料列的 XML：本程式寫出者原樣沿用，經 Excel 存檔者由欄片段重新組合。"""
+    if not fs.own:
+        yield from rows_xml(*_loaded_cells(fs, ws))
+        return
+    raw = re.sub(rb'<c r="[A-Z]+\d+" t="(?:n|inlineStr)"(?: />|><v ?/></c>)', b"", fs.raw[first:fs.b])
+    for i in range(0, len(raw), 1 << 23):
+        yield raw[i:i + (1 << 23)]
+
+
+def fast_load(path, names):
+    """載入既有匯出檔，但 names 兩張明細只載入標題列；回傳 (活頁簿, {名稱: (DataFrame, 產生既有資料列 XML 的函式)})，不適用時 None。"""
+    if not FAST:
+        return None
+    try:
+        from openpyxl import load_workbook
+        z = _open_zip(path, os.path.getmtime(path)); _open_zip.cache_clear()
+        parts = _sheet_parts(z)
+        out, stub = {}, {}
+        for n in names:
+            fs = FastSheet(z, parts[n])
+            first = fs.raw.find(b"</row>", fs.a) + 6
+            df = fs.frame_raw()
+            fs.own = (all(not a for a in fs.attrs[0][1:]) and len(fs.attrs[0]) <= 2 and     # 本程式寫出且未經其他軟體存檔
+                      not any(re.match(rb' s="| t="s"|(?! t=)', u) for uq, cd in fs.cols
+                              for u in (uq[k] for k in pd.unique(cd[1:])) if u))
+            out[n] = (df, functools.partial(_old_rows, fs, first))
+            stub[parts[n]] = fs.raw[:first] + fs.raw[fs.b:]
+            PROGRESS.row(len(df))
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as w:
+            for i in z.infolist():
+                w.writestr(i.filename, stub[i.filename] if i.filename in stub else z.read(i))
+        wb = load_workbook(buf)
+        if any(wb[n].max_row > 1 for n in names):          # 資料列上有註解/超連結等附加物件 → 完整載入以保留
+            raise NotFast
+        for n in names:                                    # 先轉換一次片段，有不支援的內容就在此改走原路徑
+            out[n][1].keywords["ws"] = wb[n]
+            _loaded_cells(out[n][1].args[0], wb[n], check=True)
+        return wb, out
+    except Exception:                                     # 同上：改以 openpyxl 完整載入
+        return None
+
+
+def save_frames(path, frames):
+    """{分頁名稱: DataFrame} 存成 Excel，內容與 DataFrame.to_excel(index=False) 相同。"""
+    def special(v):                                        # 日期、無限大等由 pandas 決定格式
+        return isinstance(v, (datetime.date, datetime.time, datetime.timedelta)) or isinstance(v, float) and np.isinf(v)
+    big = {}
+    if FAST and not any(special(v) for df in frames.values() for i in range(df.shape[1]) for v in df.iloc[:, i].unique()):
+        big = {n: df.astype(object).where(df.notna(), "") for n, df in frames.items() if len(df)}
+    with pd.ExcelWriter(io.BytesIO() if big else path, engine="openpyxl") as w:
+        for n, df in frames.items():
+            (df.iloc[:0] if n in big else df).to_excel(w, sheet_name=n, index=False)
+        if big:
+            save_book(w.book, path, {n: (len(df) + 1, rows_xml(frame_cells(df, w.sheets[n]), len(df), 2)) for n, df in big.items()})
 
 
 def main():
@@ -569,9 +993,7 @@ def main():
             return
         out = os.path.join(CLEAN_SAVE_DIR, fname)
         try:
-            with pd.ExcelWriter(out, engine="openpyxl") as w:
-                d1.to_excel(w, sheet_name=SAT_SHEET[:31], index=False)
-                d2.to_excel(w, sheet_name=RSN_SHEET[:31], index=False)
+            save_frames(out, {SAT_SHEET[:31]: d1, RSN_SHEET[:31]: d2})
             print(f"　💾 已另存清理檔：{out}")
         except Exception as e:
             print(f"　⚠ 清理檔另存失敗(不影響儀表板產製)：{out}（{e}）")
@@ -812,6 +1234,10 @@ def main():
         return "openpyxl" if rp.lower().endswith((".xlsx", ".xlsm")) else None
 
     def _read_sheet(rp, src_name, sheet_name, header=0):
+        _fast = fast_read_excel(rp, sheet_name, header)
+        if _fast is not None:
+            return _fast
+        note_slow(rp, sheet_name)
         try:
             return pd.read_excel(rp, sheet_name=sheet_name, engine=_eng(rp), header=header)
         except ValueError as e:
@@ -841,8 +1267,10 @@ def main():
         """掃描某工作表前 max_scan 列(不設標題)，回傳 (標題列 0-based 索引 或 None, 是否有 CONFIDENTIAL 浮水印)。
         標題列判定：該列包含『題號欄名』，或包含 >=3 個已知欄名。"""
         try:
-            raw = pd.read_excel(rp, sheet_name=sheet_name, header=None,
-                                nrows=max_scan, engine=_eng(rp))
+            raw = fast_read_excel(rp, sheet_name, None, nrows=max_scan)
+            if raw is None:
+                raw = pd.read_excel(rp, sheet_name=sheet_name, header=None,
+                                    nrows=max_scan, engine=_eng(rp))
         except Exception:
             return None, False
         header_row, watermark = None, False
@@ -988,9 +1416,11 @@ def main():
     df2["艙等"] = df2["艙等"].map(CABIN_MAP).fillna(df2["艙等"])
 
     # ---- 年度/月份正規化：避免被讀成浮點(2025.0)後 astype(int) 崩潰 ----
-    def _to_int_str(series):
+    def _to_int_str(series, _direct=False):
         """將年度/月份等欄位正規化為乾淨整數字串：2025.0 / '2025.0' / 2025 → '2025'。
         無法轉為數值者保留原字串(僅去除結尾 .0)。"""
+        if len(series) >= 5000 and not _direct and FAST:
+            return by_unique(series, lambda u: _to_int_str(u, True))
         s = series.astype(str).str.replace(r"\.0+$", "", regex=True)
         num = pd.to_numeric(series, errors="coerce")
         mask = num.notna()
@@ -1158,6 +1588,7 @@ def main():
 
     def build_lists(sdf, rdf):
         """由明細資料(sdf/rdf)推導各維度下拉清單與原因清單；可用於全新或累積後資料。"""
+        sdf = {c: pd.Series(sdf[c].dropna().unique()) for c in sdf.columns}      # 以下只需要不重複值
         L = {
             "構面": opts(sdf["構面"], DIM_ORDER),
             "會員卡別": opts(sdf["會員卡別"], order_cards(sdf["會員卡別"].dropna().astype(str).unique())),
@@ -1250,6 +1681,7 @@ def main():
             ws.conditional_formatting.add(cell_range, _grad_fill_rule(cond, bg, fg))
 
     # ============================ 3. 建立工作簿 ============================
+    BIG = {}                                                  # 儲存時直接寫出的大型明細(見 save_book)
     # ---- 明細資料表寫入器(來源資料，供公式引用)；可用於全新建立或更新模式 ----
     def write_data_sheet(wb, name, dataframe):
         ws = wb.create_sheet(name)
@@ -1259,8 +1691,11 @@ def main():
         for cell in ws[1]:
             cell.font = F(10, True, WHITE); cell.fill = fill(EVA_GREEN)
             cell.alignment = C; cell.border = thin_box
-        for row in dataframe.itertuples(index=False):
-            ws.append(list(row)); PROGRESS.row()
+        if FAST:                                   # 資料列於儲存時直接寫出，不逐格建立物件
+            BIG[name] = (len(dataframe) + 1, rows_xml(frame_cells(dataframe, ws), len(dataframe), 2))
+        else:
+            for row in dataframe.itertuples(index=False):
+                ws.append(list(row)); PROGRESS.row()
         # 寬度
         widths = {"問卷編號": 11, "會員卡別": 9, "國籍": 8, "搭機年度": 9, "搭機月份": 9,
                   "班機編號": 11, "機型": 7, "艙等": 13, "起飛城市": 9, "填答來源": 10,
@@ -1373,8 +1808,18 @@ def main():
                 wl[f"{col}{i}"] = v
             wb_.defined_names[name] = DefinedName(name, attr_text=f"清單!${col}$2:${col}${len(seq) + 1}")
 
+        _pairs = {}
+
         def _vals(key, value, d):
-            vals = sdf.loc[sdf[key] == value, d].dropna().astype(str).unique()
+            if (key, d) not in _pairs:                       # 先去除重複組合，不必每次掃描全部明細
+                cs = [pd.factorize(sdf[c]) for c in (key, d)]
+                pair = pd.unique((cs[0][0] + 1) * (len(cs[1][1]) + 1) + cs[1][0] + 1)
+                k, v = pair // (len(cs[1][1]) + 1), pair % (len(cs[1][1]) + 1)
+                got = _pairs[key, d] = {}
+                for a, b_ in zip(k.tolist(), v.tolist()):
+                    if a and b_:
+                        got.setdefault(cs[0][1][a - 1], []).append(str(cs[1][1][b_ - 1]))
+            vals = _pairs[key, d].get(value, [])
             return order_cards(vals) if d == "會員卡別" else sorted(vals)
 
         regions = [r for r in lists["區域"] if r != "全部"]        # 與清單 F 欄(rows3..)同序
@@ -1559,7 +2004,10 @@ def main():
     if _DATA_ONLY:
         from openpyxl import load_workbook
         PROGRESS.stage(-3)
-        wb = load_workbook(OUTPUT_FILE)
+        _fast = fast_load(OUTPUT_FILE, ("滿意度明細", "原因明細"))
+        if not _fast:
+            note_slow(OUTPUT_FILE, "既有明細")
+        wb = _fast[0] if _fast else load_workbook(OUTPUT_FILE)
         PROGRESS.stage(-2)
         # 舊版成品含「分析圖表」頁籤，現已不再提供 → 一併移除
         if "分析圖表" in wb.sheetnames:
@@ -1576,8 +2024,11 @@ def main():
             return pd.DataFrame(rows, columns=[c.value for c in sheet[1]]) if rows else pd.DataFrame(columns=columns)
 
         ws_sat = wb["滿意度明細"]; ws_rsn = wb["原因明細"]
-        _ex_sat = _read_detail_df(ws_sat, list(sat.columns))
-        _ex_rsn = _read_detail_df(ws_rsn, list(rsn.columns))
+        if _fast:
+            (_ex_sat, _xml_sat), (_ex_rsn, _xml_rsn) = _fast[1]["滿意度明細"], _fast[1]["原因明細"]
+        else:
+            _ex_sat = _read_detail_df(ws_sat, list(sat.columns))
+            _ex_rsn = _read_detail_df(ws_rsn, list(rsn.columns))
         _ex_sat_ids = set(_ex_sat["問卷編號"].astype(str)) if len(_ex_sat) else set()
         _ex_rsn_ids = set(_ex_rsn["問卷編號"].astype(str)) if len(_ex_rsn) else set()
         # 新資料 = 問卷編號尚未存在於現有明細者(整份問卷視為一筆，已存在即略過)
@@ -1585,12 +2036,19 @@ def main():
         _new_rsn = rsn[~rsn["問卷編號"].astype(str).isin(_ex_rsn_ids)].copy()
         _skip_q = sat["問卷編號"].astype(str).isin(_ex_sat_ids).sum()
         # 往下新增(不重建、不更動既有列)
-        for _row in _new_sat.itertuples(index=False):
-            ws_sat.append(list(_row))
-        for _row in _new_rsn.itertuples(index=False):
-            ws_rsn.append(list(_row))
-        ws_sat.auto_filter.ref = f"A1:{get_column_letter(len(sat.columns))}{ws_sat.max_row}"
-        ws_rsn.auto_filter.ref = f"A1:{get_column_letter(len(rsn.columns))}{ws_rsn.max_row}"
+        if _fast:
+            for _n, _old, _xml, _new in (("滿意度明細", _ex_sat, _xml_sat, _new_sat), ("原因明細", _ex_rsn, _xml_rsn, _new_rsn)):
+                BIG[_n] = (1 + len(_old) + len(_new), itertools.chain(
+                    _xml(), rows_xml(frame_cells(_new, wb[_n]), len(_new), 2 + len(_old))))
+        else:
+            for _row in _new_sat.itertuples(index=False):
+                ws_sat.append(list(_row))
+            for _row in _new_rsn.itertuples(index=False):
+                ws_rsn.append(list(_row))
+        _last_sat = BIG["滿意度明細"][0] if _fast else ws_sat.max_row
+        _last_rsn = BIG["原因明細"][0] if _fast else ws_rsn.max_row
+        ws_sat.auto_filter.ref = f"A1:{get_column_letter(len(sat.columns))}{_last_sat}"
+        ws_rsn.auto_filter.ref = f"A1:{get_column_letter(len(rsn.columns))}{_last_rsn}"
         _added_sat, _added_rsn = len(_new_sat), len(_new_rsn)
 
         # 累積後資料(現有 + 新增)→ 重新推導清單，使下拉含全部累積期間之分類
@@ -1722,12 +2180,12 @@ def main():
                 print(f"　⚠ 『{YSHEET}』未列出 {'、'.join(_absent)} 年，請以 FULL(重建所有頁籤)重新產生一次。")
 
         PROGRESS.stage(-1)
-        wb.save(OUTPUT_FILE)
+        save_book(wb, OUTPUT_FILE, BIG)
         print(f"　已更新各分頁標題之資料期間：{_p_tw}")
         print(f"【更新模式：DATA_ONLY 增量更新】新增明細：滿意度 {_added_sat} 列、原因 {_added_rsn} 列"
               f"(略過已存在問卷 {_skip_q} 列)。")
-        print(f"　以現有明細為準往下新增，重複問卷自動忽略；累積明細現為 滿意度 {ws_sat.max_row - 1} 列、"
-              f"原因 {ws_rsn.max_row - 1} 列。")
+        print(f"　以現有明細為準往下新增，重複問卷自動忽略；累積明細現為 滿意度 {_last_sat - 1} 列、"
+              f"原因 {_last_rsn - 1} 列。")
         print(f"　已依累積資料刷新『清單』類別欄({_cat_changes} 欄)與下拉範圍({_dv_changes} 處)；"
               f"分析分頁與人工維護維持原樣。")
         # 分析表的列於建檔時固定，新分類不會自動加列 → 提示重建
@@ -2390,7 +2848,7 @@ def main():
     add_title_logos(wb)
     wb.active = wb.sheetnames.index("互動查詢")
     PROGRESS.stage(-1)
-    wb.save(OUTPUT_FILE)
+    save_book(wb, OUTPUT_FILE, BIG)
     print("已儲存：", OUTPUT_FILE)
 
 
@@ -2433,4 +2891,5 @@ def run_job(conn, env):
 
 
 if __name__ == "__main__":
+    gc.disable()                                    # 一次性程序：大量短命物件會使垃圾回收反覆掃描
     main()
