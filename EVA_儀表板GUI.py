@@ -17,7 +17,7 @@ import sys
 
 APP_TITLE = "旅客滿意度互動儀表板產生器"
 APP_SUBTITLE = "EVA AIR  Passenger Satisfaction Interactive Dashboard Builder"
-APP_VER = "v2.2"
+APP_VER = "v2.6"
 
 # EVA 品牌色
 EVA_GREEN = "#009639"   # PANTONE 355C 長榮綠(主體色；C100 M0 Y100 K0)
@@ -434,7 +434,7 @@ def run_build(input_files, output_file, update_mode, clean="auto", clean_opts=No
            亦相容舊式布林值(True→force、False→off)。
     clean_opts: {'keep': '14 16 17 18 26', 'header': '3', 'qcol': '題號', 'subitems': bool, 'password': str}
     password(人事代號)若有提供，引擎會先用它解鎖受密碼保護的檔案再讀取。
-    targets：自訂目標值 {年度: [各項目目標值]}(順序同引擎 YEAR_ITEMS)；None=使用引擎預設。"""
+    targets：自訂目標值 {年度: [各項目目標值]}(順序同引擎 YEAR_ITEMS；未列出的年度不變)；None=使用引擎預設。"""
     # 正規化清理模式(相容舊布林)
     if clean is True:
         clean_mode = "force"
@@ -664,7 +664,7 @@ def launch():
     radio_full = tk.Radiobutton(r2b, text="重建所有頁籤 (FULL)", value="FULL", variable=mode_var,
                                 bg=GREY, fg=INK, font=FONT, activebackground=GREY, selectcolor=FIELD, highlightthickness=0)
     radio_full.pack(side="left", padx=(4, 12))
-    radio_data = tk.Radiobutton(r2b, text="僅更新資料明細頁籤 (DATABASE_ONLY)", value="DATA_ONLY", variable=mode_var,
+    radio_data = tk.Radiobutton(r2b, text="僅更新資料明細與標題 (DATABASE_ONLY)", value="DATA_ONLY", variable=mode_var,
                                 bg=GREY, fg=INK, font=FONT, activebackground=GREY, selectcolor=FIELD, highlightthickness=0)
     radio_data.pack(side="left")
     r2t = tk.Frame(g2, bg=GREY); r2t.pack(fill="x", padx=8, pady=(0, 8))
@@ -677,11 +677,10 @@ def launch():
     def open_target_settings():
         win.configure(cursor="watch"); win.update_idletasks()
         try:
-            import build_dashboard as engine         # 項目、年度與預設值一律以引擎為準
+            import build_dashboard as engine         # 項目與預設值一律以引擎為準
         finally:
             win.configure(cursor="")
-        years, items = engine.YEAR_ROWS, [nm for nm, _ in engine.YEAR_ITEMS]
-        defaults = engine.DEFAULT_YEAR_TARGETS
+        items = [nm for nm, _ in engine.YEAR_ITEMS]
 
         dlg = tk.Toplevel(win)
         dlg.title("目標值設定")
@@ -694,58 +693,85 @@ def launch():
             pass
         body = tk.Frame(dlg, bg=GREY)
         body.pack(fill="both", expand=True, padx=14, pady=12)
-        tk.Label(body, text="設定各年度、各項目的滿意度目標值：", bg=GREY, fg=INK, font=FONT_B)\
-            .grid(row=0, column=0, columnspan=1 + len(years), sticky="w", pady=(0, 8))
-        for c, y in enumerate(years, 1):
-            tk.Label(body, text=y, bg=GREY, fg=INK, font=FONT_B).grid(row=1, column=c, pady=(0, 2))
-
-        cells = {}                                   # (年度, 項目序) -> (StringVar, Entry)
-        for i, nm in enumerate(items):
+        tk.Label(body, text="設定各項目的滿意度目標值：", bg=GREY, fg=INK, font=FONT_B)\
+            .grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        tk.Label(body, text="適用年度：", bg=GREY, fg=INK, font=FONT_B, anchor="e")\
+            .grid(row=1, column=0, sticky="e", pady=(2, 6), padx=(0, 6))
+        year_var = tk.StringVar(dlg)
+        year_ent = tk.Entry(body, textvariable=year_var, font=FONT_B, bg=FIELD, relief="sunken", bd=2,
+                            width=8, justify="center")
+        year_ent.grid(row=1, column=1, sticky="w", pady=(2, 6))
+        cells = []                                   # 依項目順序：(StringVar, Entry)
+        for i, nm in enumerate(items, 2):
             tk.Label(body, text=nm + "：", bg=GREY, fg=INK, font=FONT, anchor="e")\
-                .grid(row=2 + i, column=0, sticky="e", pady=2, padx=(0, 6))
-            for c, y in enumerate(years, 1):
-                var = tk.StringVar(dlg)
-                ent = tk.Entry(body, textvariable=var, font=FONT, bg=FIELD, relief="sunken", bd=2,
-                               width=8, justify="center")
-                ent.grid(row=2 + i, column=c, padx=4, pady=2)
-                cells[y, i] = (var, ent)
+                .grid(row=i, column=0, sticky="e", pady=2, padx=(0, 6))
+            var = tk.StringVar(dlg)
+            ent = tk.Entry(body, textvariable=var, font=FONT, bg=FIELD, relief="sunken", bd=2,
+                           width=8, justify="center")
+            ent.grid(row=i, column=1, sticky="w", pady=2)
+            cells.append((var, ent))
+
+        shown = []                                   # 最近一次由程式帶入的內容；用來判斷使用者是否改過
 
         def _fill(values):
-            for (y, i), (var, _e) in cells.items():
-                v = values[y][i]
-                var.set("" if v is None else f"{v:.2f}" if round(v, 2) == v else str(v))
+            shown[:] = ["" if v is None else f"{v:.2f}" if round(v, 2) == v else str(v) for v in values]
+            for (var, _e), text in zip(cells, shown):
+                var.set(text)
 
-        _fill(state["targets"] or defaults)
-        tk.Label(body, justify="left", bg=GREY, fg=DKGREY, font=FONT,
-                 text="請輸入 1～5 的數字；留空表示該項目不設目標（不著色）。\n"
-                      "套用於「重建所有頁籤 (FULL)」；僅更新資料時會保留匯出檔內原有的目標值。\n"
-                      "關閉程式後會恢復為預設值。")\
-            .grid(row=2 + len(items), column=0, columnspan=1 + len(years), sticky="w", pady=(8, 0))
+        def _on_year(*_a):
+            """改年度時帶入該年度的預設值；已手動修改過目標值則保留不動。"""
+            if [var.get() for var, _e in cells] != shown:
+                return
+            try:
+                _fill(engine.targets_for(engine.parse_year(year_var.get())))
+            except ValueError:
+                pass                                 # 年份尚未輸入完整
+
+        def _reset():
+            year_var.set(str(datetime.date.today().year))
+            _fill(engine.targets_for(year_var.get()))
+
+        if state["targets"]:
+            (_y, _vals), = state["targets"].items()
+            year_var.set(_y)
+            _fill(_vals)
+            shown.clear()                            # 自訂值視為手動修改，改年度時不覆蓋
+        else:
+            _reset()
+        year_var.trace_add("write", _on_year)
+        tk.Label(body, text="只調整所選年度，過去年度的目標值不變。留空表示不設目標。",
+                 bg=GREY, fg=DKGREY, font=FONT)\
+            .grid(row=2 + len(items), column=0, columnspan=2, sticky="w", pady=(8, 0))
+
+        def _bad(ent, msg):
+            messagebox.showwarning("設定錯誤", msg, parent=dlg)
+            ent.focus_set(); ent.selection_range(0, "end")
 
         def _ok():
-            values = {y: [None] * len(items) for y in years}
-            for (y, i), (var, ent) in cells.items():
+            try:
+                year = engine.parse_year(year_var.get())
+            except ValueError:
+                return _bad(year_ent, "「適用年度」須為 2000～2099 的 4 位數字。")
+            values = []
+            for nm, (var, ent) in zip(items, cells):
                 try:
-                    values[y][i] = engine.parse_target(var.get())
+                    values.append(engine.parse_target(var.get()))
                 except ValueError:
-                    messagebox.showwarning("設定錯誤", f"{y} 年「{items[i]}」的目標值須為 1～5 的數字，或留空。",
-                                           parent=dlg)
-                    ent.focus_set(); ent.selection_range(0, "end")
-                    return
-            state["targets"] = None if values == defaults else values
-            target_hint.configure(text="（已自訂目標值）" if state["targets"] else "（使用預設目標值）")
+                    return _bad(ent, f"「{nm}」的目標值須為 1～5 的數字，或留空。")
+            state["targets"] = None if values == engine.targets_for(year) else {year: values}
+            target_hint.configure(text=f"（已自訂 {year} 年目標值）" if state["targets"] else "（使用預設目標值）")
             dlg.destroy()
 
         btnrow = tk.Frame(dlg, bg=GREY)
         btnrow.pack(fill="x", padx=14, pady=(0, 12))
-        cbtn(btnrow, "還原預設", lambda: _fill(defaults)).pack(side="left")
+        cbtn(btnrow, "還原預設", _reset).pack(side="left")
         cbtn(btnrow, "取消", dlg.destroy).pack(side="right")
         cbtn(btnrow, "確定", _ok).pack(side="right", padx=(0, 6))
         dlg.update_idletasks()
         x = win.winfo_rootx() + (win.winfo_width() - dlg.winfo_reqwidth()) // 2
         dlg.geometry(f"+{max(x, 0)}+{max(win.winfo_rooty() + 80, 0)}")
         dlg.grab_set()
-        cells[years[-1], 0][1].focus_set()
+        cells[0][1].focus_set()
         dlg.wait_window()
 
     r2c = tk.Frame(g2, bg=GREY); r2c.pack(fill="x", padx=8, pady=(0, 8))
