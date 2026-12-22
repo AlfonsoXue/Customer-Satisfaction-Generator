@@ -38,13 +38,14 @@ YEAR_ITEMS = [
     ("機場臨櫃報到+登機服務",  ["報到櫃檯服務", "登機服務"]),
     ("貴賓室服務",            ["貴賓室人員服務", "貴賓室環境"]),
 ]
-YEAR_ROWS = ["2024", "2025", "2026"]
-# 各年度各項目「預設目標值」，順序同 YEAR_ITEMS (None=該年度尚未適用，例如合併項目自2026起)。
+# 各年度各項目「預設目標值」，順序同 YEAR_ITEMS (None=不設目標，例如合併項目自2026起；2027 為預留)。
+# 列出的年度即為「年度目標達成」頁顯示的年度。
 # 免改程式即可調整：GUI「目標值設定…」，或環境變數 EVA_TARGETS(見 resolve_targets)。
 DEFAULT_YEAR_TARGETS = {
     "2024": [4.37, 4.37, 4.37, 4.37, 4.37, None, None],
     "2025": [4.37, 4.37, 4.37, 4.37, 4.37, None, None],
     "2026": [4.49, 4.49, 4.29, 4.29, 4.41, 4.49, 4.29],
+    "2027": [None] * len(YEAR_ITEMS),
 }
 
 
@@ -59,23 +60,31 @@ def parse_target(value):
     return num
 
 
+def parse_year(value):
+    """將年份正規化為 4 位數字串(2000~2099)，否則丟 ValueError。"""
+    text = str(value).strip()
+    if not re.fullmatch(r"20[0-9]{2}", text):
+        raise ValueError(f"年份須為 2000～2099 的 4 位數字：{text}")
+    return text
+
+
 def resolve_targets(raw=None):
-    """回傳各年度目標值。raw 為 JSON 字串(EVA_TARGETS)，例：{"2026": [4.49, 4.49, 4.29, 4.29, 4.41, 4.49, 4.29]}；
-    順序同 YEAR_ITEMS，null=不設目標；未列出的年度沿用預設。格式錯誤時丟 ValueError，不會默默改用預設。"""
-    targets = {y: list(v) for y, v in DEFAULT_YEAR_TARGETS.items()}
+    """回傳各年度目標值(依年份排序)。raw 為 JSON 字串(EVA_TARGETS)，
+    例：{"2026": [4.49, 4.49, 4.29, 4.29, 4.41, 4.49, 4.29]}；順序同 YEAR_ITEMS，null=不設目標。
+    有提供 raw 時，只採用其中列出的年度；未提供則用預設。格式錯誤時丟 ValueError，不會默默改用預設。"""
     if not raw:
-        return targets
+        return {y: list(v) for y, v in sorted(DEFAULT_YEAR_TARGETS.items())}
+    targets = {}
     try:
-        custom = json.loads(raw)
-        for year, vals in custom.items():
-            if year not in targets:
-                raise ValueError(f"不支援的年度 {year}（可用：{'、'.join(YEAR_ROWS)}）")
+        for year, vals in json.loads(raw).items():
             if not isinstance(vals, list) or len(vals) != len(YEAR_ITEMS):
                 raise ValueError(f"{year} 年須有 {len(YEAR_ITEMS)} 個目標值")
-            targets[year] = [parse_target(v) for v in vals]
+            targets[parse_year(year)] = [parse_target(v) for v in vals]
+        if not targets:
+            raise ValueError("至少須有一個年度")
     except (ValueError, AttributeError) as e:
         raise ValueError(f"目標值設定(EVA_TARGETS)格式不正確：{e}")
-    return targets
+    return dict(sorted(targets.items()))
 
 
 def main():
@@ -595,6 +604,14 @@ def main():
 
     # 各年度各項目目標值：預設見檔案開頭 DEFAULT_YEAR_TARGETS，可由 GUI/EVA_TARGETS 覆蓋；成品中亦可再編修
     YEAR_TARGETS = resolve_targets(os.environ.get("EVA_TARGETS"))
+    YEAR_ROWS = list(YEAR_TARGETS)
+    # 「當年度」＝資料中最新、且已設目標的年度(年度篩選選「全部」時以此著色)；預留年度目標空白時不會被採用
+    _data_years = set(pd.to_numeric(df1["搭機年度"], errors="coerce").dropna().astype(int).astype(str))
+    _set_years = [y for y in YEAR_ROWS if any(v is not None for v in YEAR_TARGETS[y])]
+    _CUR_YEAR = ([y for y in _set_years if y in _data_years] or _set_years or YEAR_ROWS)[-1]
+    _missing_years = sorted(_data_years - set(YEAR_ROWS))
+    if _missing_years:
+        print(f"　⚠ 資料含 {'、'.join(_missing_years)} 年，但目標值設定未列出，『年度目標達成』頁不會顯示該年度。")
     MIN_N = 5   # 回覆人數 <= MIN_N 不列計滿意度平均(但回覆人數仍顯示)
 
     # ---- 「年度目標達成」頁版面列位(提前計算，供所有頁籤引用第三點『目標值』儲存格著色) ----
@@ -603,7 +620,7 @@ def main():
     _Y_SC_HR, _Y_SC_R0 = 5, 6                                              # 平均分數
     _Y_CN_HR, _Y_CN_R0 = _Y_SC_R0 + len(YEAR_ROWS) + 2, _Y_SC_R0 + len(YEAR_ROWS) + 3   # 回覆人數
     _Y_TG_HR, _Y_TG_R0 = _Y_CN_R0 + len(YEAR_ROWS) + 2, _Y_CN_R0 + len(YEAR_ROWS) + 3   # 目標值(第三點)
-    _Y_TG_CUR_ROW = _Y_TG_R0 + (len(YEAR_ROWS) - 1)                        # 當年度(最新)目標值該列
+    _Y_TG_CUR_ROW = _Y_TG_R0 + YEAR_ROWS.index(_CUR_YEAR)                  # 當年度目標值該列
     # 構面/合併項目 → 該頁第三點當年度「目標值」儲存格參照(供 add_target_gradient 引用)
     ITEM_TGT_CELL = {}
     ITEM_TGT_COL = {}        # 構面/項目 → 在第三點之欄字母(供互動查詢依年度動態取目標)
@@ -642,7 +659,7 @@ def main():
     _n_face_na = int(df2["構面"].isna().sum())
     df2["構面"] = df2["構面"].fillna("其他").replace(r"^\s*$", "其他", regex=True)
     if _n_face_na:
-        print(f"　ℹ 原因明細：{_n_face_na:,} 列關聯題目非 5 大構面，構面歸為「其他」(於『全部』檢視仍計入待改善原因次數)")
+        print(f"　ℹ 原因明細：{_n_face_na:,} 列關聯題目非 5 大項目，項目歸為「其他」(於『全部』檢視仍計入待改善原因次數)")
     df2["艙等"] = df2["艙等"].map(CABIN_MAP).fillna(df2["艙等"])
 
     # ---- 年度/月份正規化：避免被讀成浮點(2025.0)後 astype(int) 崩潰 ----
@@ -787,7 +804,7 @@ def main():
     sat = sat.drop_duplicates(subset=_SAT_DEDUP_KEYS).reset_index(drop=True)
     rsn = rsn.drop_duplicates().reset_index(drop=True)
     if (_bs - len(sat)) or (_br - len(rsn)):
-        print(f"　已忽略重複明細：滿意度 {_bs - len(sat)} 列(以問卷編號×構面×年×月×城市為準)、原因 {_br - len(rsn)} 列")
+        print(f"　已忽略重複明細：滿意度 {_bs - len(sat)} 列(以問卷編號×項目×年×月×城市為準)、原因 {_br - len(rsn)} 列")
 
     n_sat, n_rsn = len(sat), len(rsn)
     # 公式範圍上界固定為 Excel 最大列(1048576)，使各分頁公式「與資料列數無關」：
@@ -1060,7 +1077,7 @@ def main():
 
     ALL_DIMS = list(MASTER_ORDER)
     DIM_CRIT_ROW = {d: i + 2 for i, d in enumerate(ALL_DIMS)}       # 構面=2 … 來源=13
-    DIM_LABEL = {"構面": "滿意度構面"}                                 # 顯示用標籤(其餘同名)
+    DIM_LABEL = {"構面": "滿意度項目"}                                 # 顯示用標籤(其餘同名)
     # 各分頁的條件轉換欄(互動查詢沿用既有 AB；其餘分頁各自一欄)
     CRIT_OV, CRIT_CR, CRIT_CT, CRIT_RS = "AC", "AD", "AE", "AF"
     # 各分頁的篩選維度集合(均含「區域」)，一律依主排序呈現
@@ -1507,7 +1524,7 @@ def main():
 
     # 註腳（移到 TOP10 表格下方，避免覆蓋；TOP10 佔 19~28 列）
     merge_set("B30:L31",
-        "【名詞說明】回覆筆數＝符合篩選之評分紀錄數；選擇單一「滿意度構面」時即等於該題回覆人數。"
+        "【名詞說明】回覆筆數＝符合篩選之評分紀錄數；選擇單一「滿意度項目」時即等於該題回覆人數。"
         "「待改善原因」僅統計評分 3 分(含)以下之填答，可複選，故提及次數加總會大於人數。"
         "　艙等：商務艙(C)、豪華經濟艙(K)、經濟艙(Y)。詳細代碼對照請見「使用說明」分頁。",
         F(8.5, False, GREY), EVA_LIGHT2, L, thin_box)
@@ -1567,7 +1584,7 @@ def main():
         if dim in SHEET_TGT["問卷項目總覽"]:
             add_target_gradient(ws2, f"C{r}", f"C{r}", SHEET_TGT["問卷項目總覽"][dim], target_is_cell=True)
     note2 = ws2.cell(row=5 + len(DIM_ORDER) + 1, column=2,
-        value="說明：滿意占比＝評4或5分之比例；待改善占比＝評3分(含)以下之比例。「最主要待改善原因」取自該構面3分以下填答中提及最多者。")
+        value="說明：滿意占比＝評4或5分之比例；待改善占比＝評3分(含)以下之比例。「最主要待改善原因」取自該項目3分以下填答中提及最多者。")
     note2.font = F(8.5, False, GREY); ws2.merge_cells(f"B{5+len(DIM_ORDER)+1}:H{5+len(DIM_ORDER)+1}")
 
     # ============================ 7. 交叉分析 (卡別/艙等/機型 × 構面 平均分數) ============================
@@ -1619,13 +1636,13 @@ def main():
         return last + 2
 
     row = 2
-    row = cross_block(row, "會員卡別 × 服務構面　平均滿意度分數", "B",
+    row = cross_block(row, "會員卡別 × 服務項目　平均滿意度分數", "B",
                       [v for v in LISTS["會員卡別"] if v != "全部"])
-    row = cross_block(row, "艙等 × 服務構面　平均滿意度分數", "H",
+    row = cross_block(row, "艙等 × 服務項目　平均滿意度分數", "H",
                       [v for v in LISTS["艙等"] if v != "全部"])
-    row = cross_block(row, "機型 × 服務構面　平均滿意度分數", "G",
+    row = cross_block(row, "機型 × 服務項目　平均滿意度分數", "G",
                       [v for v in LISTS["機型"] if v != "全部"])
-    row = cross_block(row, "區域 × 服務構面　平均滿意度分數", "N",
+    row = cross_block(row, "區域 × 服務項目　平均滿意度分數", "N",
                       [v for v in LISTS["區域"] if v != "全部"])
     ws3.cell(row=row, column=2,
         value="色彩說明：綠色代表分數較高、紅色代表分數較低，可快速辨識相對弱項。「—」表示該組合無樣本。").font = F(8.5, False, GREY)
@@ -1642,7 +1659,7 @@ def main():
     for col in ["E", "F", "G", "H", "I"]:
         ws4.column_dimensions[col].width = 13
     ws4.merge_cells("B2:I2")
-    ws4["B2"] = "起飛城市 × 服務構面　平均滿意度分數排行　(含區域；可點欄位篩選/排序)"
+    ws4["B2"] = "起飛城市 × 服務項目　平均滿意度分數排行　(含區域；可點欄位篩選/排序)"
     ws4["B2"].font = F(14, True, WHITE); ws4["B2"].alignment = L
     for r in ws4["B2:I2"]:
         for cc in r: cc.fill = fill(EVA_GREEN)
@@ -1683,7 +1700,7 @@ def main():
             add_target_gradient(ws4, f"{col}5:{col}{last4}", f"{col}5",
                                 SHEET_TGT["城市排行"][dim], target_is_cell=True)
     ws4.cell(row=last4 + 2, column=2,
-        value="提示：點選標題列篩選箭頭可依任一構面或【區域】排序/篩選，快速找出各站、各區域表現相對較弱之服務環節。").font = F(8.5, False, GREY)
+        value="提示：點選標題列篩選箭頭可依任一項目或【區域】排序/篩選，快速找出各站、各區域表現相對較弱之服務環節。").font = F(8.5, False, GREY)
     ws4.merge_cells(f"B{last4+2}:I{last4+2}")
 
     # ============================ 9. 原因解析 (本頁可獨立篩選，全 29 項) ============================
@@ -1701,7 +1718,7 @@ def main():
     for r in ws5["B2:E2"]:
         for cc in r: cc.fill = fill(EVA_GREEN)
     ws5.merge_cells("B3:E3")
-    ws5["B3"] = "※ 本頁可用右側【篩選條件】單獨篩選(含起飛城市、搭機年度/月份、構面等)；統計範圍即時連動，與互動查詢分頁互不影響。"
+    ws5["B3"] = "※ 本頁可用右側【篩選條件】單獨篩選(含起飛城市、搭機年度/月份、滿意度項目等)；統計範圍即時連動，與互動查詢分頁互不影響。"
     ws5["B3"].font = F(9, False, GREY); ws5["B3"].alignment = L; ws5["B3"].fill = fill(EVA_LIGHT2)
     for r in ws5["B3:E3"]:
         for cc in r: cc.fill = fill(EVA_LIGHT2)
@@ -1921,7 +1938,7 @@ def main():
         ("問卷回覆份數", f"{df1['問卷編號'].nunique():,} 份"),
         ("評分紀錄筆數", f"{n_sat:,} 筆"),
         ("3分以下原因填答", f"{n_rsn:,} 筆"),
-        ("涵蓋服務構面", "報到櫃檯、貴賓室人員、貴賓室環境、登機服務、客艙清潔(共5項)"),
+        ("涵蓋服務項目", "報到櫃檯、貴賓室人員、貴賓室環境、登機服務、客艙清潔(共5項)"),
         ("涵蓋起飛城市", f"{sat['起飛城市'].nunique()} 個航站（歸併為 {sat['區域'].nunique()} 大區域）"),
         ("涵蓋班機編號", f"{sat['班機編號'].nunique()} 個班次"),
         ("涵蓋旅客國籍", f"{sat['國籍'].nunique()} 國"),
@@ -1942,7 +1959,7 @@ def main():
         ("問卷項目總覽", "五大問卷項目之平均分數、回覆人數、滿意/待改善占比與最主要待改善原因一覽；右側可用本頁專屬篩選(含起飛城市、搭機年度/月份等)。"),
         ("交叉分析", "會員卡別 / 艙等 / 機型 / 區域 與問卷項目之平均分數交叉表，色階呈現相對高低；右側可用本頁專屬篩選(含區域)。"),
         ("城市排行", "各起飛城市(含所屬區域) × 問卷項目平均分數，支援標題列排序/篩選；右側可用本頁專屬篩選(含區域，可只看單一區域內各站)。"),
-        ("原因解析", "3分以下待改善原因完整29項排名；右側可用本頁專屬篩選(含起飛城市、搭機年度/月份、構面等)，與互動查詢互不影響。"),
+        ("原因解析", "3分以下待改善原因完整29項排名；右側可用本頁專屬篩選(含起飛城市、搭機年度/月份、滿意度項目等)，與互動查詢互不影響。"),
         ("滿意度明細 / 原因明細", "原始整理後資料(公式來源)，可自行樞紐分析；請勿刪除以免公式失效。"),
     ]
     for k, v in sheets_desc:
