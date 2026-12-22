@@ -17,7 +17,7 @@ import sys
 
 APP_TITLE = "旅客滿意度互動儀表板產生器"
 APP_SUBTITLE = "EVA AIR  Passenger Satisfaction Interactive Dashboard Builder"
-APP_VER = "v3.3"
+APP_VER = "v3.3.1"
 APP_DATE = "2026-12-22"       # 最後更新日；發布新版時與 APP_VER 一併更新
 APP_DEPT = "運航管理部客運運務課"
 
@@ -1421,9 +1421,9 @@ def launch():
 
     # 視窗高度依螢幕(含縮放比例)調整；內容放不下時中間區域可捲動
     scale = ctk.ScalingTracker.get_window_scaling(win)
-    win_h = int(min(760, max(520, win.winfo_screenheight() / scale - 90)))
+    win_h = int(min(760, max(570, win.winfo_screenheight() / scale - 90)))
     win.geometry(f"860x{win_h}")
-    win.minsize(760, 520)
+    win.minsize(760, 570)
 
     # 視窗/工作列圖示(長榮尾翼)；提供多種尺寸，避免縮小後模糊
     _icon_src = Image.open(io.BytesIO(base64.b64decode(EVA_ICON_B64))).convert("RGBA")
@@ -1473,31 +1473,42 @@ def launch():
             btn.configure(text_color="#FFFFFF" if value == seg.get() else INK)
 
     def dialog(title):
-        """建立設定對話框，回傳 (視窗, 內容區, 按鈕列)。"""
-        dlg = ctk.CTkToplevel(win, fg_color=BG)
-        dlg.title(title)
-        dlg.resizable(False, False)
-        dlg.transient(win)
-        set_icon(dlg)
-        body = ctk.CTkFrame(dlg, fg_color=CARD, border_color=LINE, border_width=1, corner_radius=8)
-        body.pack(fill="both", expand=True, padx=16, pady=(16, 12))
-        inner = ctk.CTkFrame(body, fg_color="transparent")
-        inner.pack(padx=20, pady=16)
-        btns = ctk.CTkFrame(dlg, fg_color="transparent")
-        btns.pack(fill="x", padx=16, pady=(0, 16))
-        return dlg, inner, btns
+        """在主視窗內開啟設定面板，回傳 (遮罩, 內容區, 按鈕列)。
+        不使用獨立的強制回應視窗：主視窗最小化時，Windows 會因此無法從工作列還原。"""
+        shade = tk.Canvas(win, bg=BG, highlightthickness=0, bd=0)       # 蓋住整個主畫面，開啟期間不能操作後方
+        shade.place(x=0, y=0, relwidth=1, relheight=1)
 
-    def show_dialog(dlg, focus):
-        dlg.update_idletasks()
-        x = win.winfo_rootx() + (win.winfo_width() - dlg.winfo_reqwidth()) // 2
-        dlg.geometry(f"+{max(x, 0)}+{max(win.winfo_rooty() + 60, 0)}")
-        dlg.wait_visibility()
-        dlg.grab_set()
+        def _paint(_e=None):
+            img = Image.blend(view["base"], Image.new("RGB", view["base"].size, "#3A4650"), 0.35)
+            shade.img = ImageTk.PhotoImage(img, master=win)
+            shade.delete("bg")
+            shade.create_image(0, 0, anchor="nw", image=shade.img, tags="bg")
+        shade.bind("<Configure>", lambda e: win.after(30, lambda: shade.winfo_exists() and _paint()))
+        _paint()
+        panel = ctk.CTkFrame(shade, fg_color=BG, bg_color="#A9B4BC", border_color="#C4CBD0", border_width=1,
+                             corner_radius=8)
+        panel.place(relx=0.5, rely=0.5, anchor="center")
+        label(panel, title, ctk.CTkFont(UIFONT, 16, "bold"), height=24).pack(anchor="w", padx=22, pady=(12, 6))
+        body = ctk.CTkFrame(panel, fg_color=CARD, border_color=LINE, border_width=1, corner_radius=8)
+        body.pack(fill="both", expand=True, padx=14, pady=(0, 10))
+        inner = ctk.CTkFrame(body, fg_color="transparent")
+        inner.pack(padx=20, pady=12)
+        btns = ctk.CTkFrame(panel, fg_color="transparent")
+        btns.pack(fill="x", padx=14, pady=(0, 12))
+        return shade, inner, btns
+
+    def show_dialog(shade, focus, cancel=None):
+        """顯示面板並等待關閉；按 Esc 視同取消。"""
+        esc = win.bind("<Escape>", lambda _e: (cancel or shade.destroy)(), add="+")
         focus.focus_set()
-        dlg.wait_window()
+        win.wait_window(shade)
+        try:
+            win.unbind("<Escape>", esc)
+        except tk.TclError:                          # 主視窗已關閉
+            pass
 
     # ---- 狀態 ----
-    state = {"files": [], "targets": None, "running": False}      # targets：自訂目標值；None=使用引擎預設
+    state = {"files": [], "targets": None, "running": False, "done": None}      # targets：自訂目標值；None=使用引擎預設
     log_q = queue.Queue()
     prog = {"cur": 0.0, "tgt": 0.0, "stage": "", "start": 0.0, "eta": None, "color": ACCENT}
     MODES = {"重建所有頁籤": "FULL", "僅更新資料與標題": "DATA_ONLY"}
@@ -1681,6 +1692,8 @@ def launch():
         put_link(page, "log_link", MARGIN + 16, run_y + 62, "收合處理記錄 ▴" if view["log"] else "檢視處理記錄 ▾",
                  lambda: show_log(not view["log"]))
         put_widget(page, "run_btn", MARGIN + card_w - 16, run_y + 42, run_btn)
+        if state["done"]:
+            put_link(page, "open", MARGIN + 116, run_y + 62, "開啟所在資料夾", open_result, ACCENT)
         if view["log"]:
             log.configure(width=card_w - 32)
             put_widget(page, "log", MARGIN + 16, run_y + 82, log, "nw")
@@ -1795,7 +1808,7 @@ def launch():
         put_text(page, "status", x0 + (26 if running else 0), y - 20, run_text["text"], 14, run_text["color"], bold=True)
         put_text(page, "note", x1, y + 22, run_text["note"], 12, MUTED, anchor="e")
 
-    win.bind("<Configure>", lambda e: refresh() if e.widget is win else None)
+    win.bind("<Configure>", lambda e: refresh() if e.widget is win else None, add="+")   # 保留套件自己的處理
     win.bind_all("<MouseWheel>", on_wheel, add="+")
 
     def show_log(show):
@@ -1846,7 +1859,6 @@ def launch():
         label(body, "此程式已開源，後續系統維護及更新請洽E09330").pack(anchor="w", pady=(10, 0))
         close = button(btns, "關閉", dlg.destroy, primary=True, width=80)
         close.pack(side="right")
-        dlg.bind("<Escape>", lambda _e: dlg.destroy())
         show_dialog(dlg, close)
 
     # ---------------- 目標值設定 ----------------
@@ -1865,10 +1877,10 @@ def launch():
         year_ent.grid(row=1, column=1, sticky="e", pady=(0, 8))
         cells = []                                   # 依項目順序：(StringVar, Entry)
         for i, nm in enumerate(items, 2):
-            label(body, nm).grid(row=i, column=0, sticky="w", pady=3, padx=(0, 28))
+            label(body, nm).grid(row=i, column=0, sticky="w", pady=2, padx=(0, 28))
             var = tk.StringVar(dlg)
             ent = entry(body, var, width=90, justify="center")
-            ent.grid(row=i, column=1, sticky="e", pady=3)
+            ent.grid(row=i, column=1, sticky="e", pady=2)
             cells.append((var, ent))
 
         shown = []                                   # 最近一次由程式帶入的內容；用來判斷使用者是否改過
@@ -1903,7 +1915,7 @@ def launch():
             .grid(row=2 + len(items), column=0, columnspan=2, sticky="w", pady=(10, 0))
 
         def _bad(ent, msg):
-            messagebox.showwarning("設定錯誤", msg, parent=dlg)
+            messagebox.showwarning("設定錯誤", msg, parent=win)
             ent.focus_set(); ent.select_range(0, "end")
 
         def _ok():
@@ -1962,7 +1974,7 @@ def launch():
         entry(sv, clean_savedir_var, width=300).pack(side="left")
 
         def _browse():
-            d = filedialog.askdirectory(parent=dlg, title="選擇清理檔另存資料夾",
+            d = filedialog.askdirectory(parent=win, title="選擇清理檔另存資料夾",
                                         initialdir=clean_savedir_var.get() or app_dir())
             if d:
                 clean_savedir_var.set(os.path.normpath(d))
@@ -1978,7 +1990,7 @@ def launch():
             dlg.destroy()
 
         def _bad(ent, msg):
-            messagebox.showwarning("設定錯誤", msg, parent=dlg)
+            messagebox.showwarning("設定錯誤", msg, parent=win)
             ent.focus_set(); ent.select_range(0, "end")
 
         def _ok():
@@ -1995,8 +2007,7 @@ def launch():
         button(btns, "還原預設", _reset, width=92).pack(side="left")
         button(btns, "取消", _cancel, width=80).pack(side="right")
         button(btns, "確定", _ok, primary=True, width=80).pack(side="right", padx=(0, 8))
-        dlg.protocol("WM_DELETE_WINDOW", _cancel)
-        show_dialog(dlg, e_keep)
+        show_dialog(dlg, e_keep, _cancel)
 
     # ---------------- 清單與檔案操作 ----------------
     def refresh_list():
@@ -2125,17 +2136,37 @@ def launch():
         spent = f"共用 {duration(time.monotonic() - prog['start'])}"
         set_status(("匯出完成，請查看處理記錄中的提醒（⚠）" if warned else "匯出完成") if ok
                          else "未完成，請查看處理記錄", INK if ok else WARN, spent)
+        if err is None and not ok:
+            log.configure(state="normal")
+            log.insert("end", f"\n[錯誤] 程式執行結束，但找不到輸出檔：{out_file}\n")
+            log.configure(state="disabled")
+        state["done"] = out_file if ok else None     # 顯示「開啟資料夾」
+        refresh()
         if warned or not ok:
             show_log(True)
-        if ok:
-            if messagebox.askyesno("完成", f"儀表板已產生：\n{out_file}\n\n要開啟所在資料夾嗎？"):
-                if not open_folder(out_file):
-                    messagebox.showinfo("檔案位置", "無法自動開啟資料夾，請手動前往：\n"
-                                                f"{os.path.dirname(os.path.abspath(out_file))}")
-        elif err is None:
-            messagebox.showwarning("完成(請確認)", "程式執行結束，但找不到輸出檔，請檢查記錄訊息。")
-        else:
-            messagebox.showerror("發生錯誤", f"產生失敗：\n{err}\n\n詳見處理記錄。")
+        call_attention()
+
+    def call_attention():
+        """使用者正在看其他視窗時，讓工作列圖示閃爍提醒；不跳出訊息框，以免最小化時鎖住主視窗。"""
+        if not sys.platform.startswith("win") or win.focus_displayof() is not None:
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class FlashInfo(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.UINT), ("hwnd", wintypes.HWND), ("dwFlags", wintypes.DWORD),
+                            ("uCount", wintypes.UINT), ("dwTimeout", wintypes.DWORD)]
+            hwnd = int(win.wm_frame(), 16)
+            info = FlashInfo(ctypes.sizeof(FlashInfo), hwnd, 0x2 | 0xC, 0, 0)       # 閃爍工作列，直到視窗回到前景
+            ctypes.windll.user32.FlashWindowEx(ctypes.byref(info))
+        except Exception:
+            pass
+
+    def open_result():
+        if not open_folder(state["done"]):
+            messagebox.showinfo("檔案位置", "無法自動開啟資料夾，請手動前往：\n"
+                                        f"{os.path.dirname(os.path.abspath(state['done']))}")
 
     def on_run():
         files, out_file, mode = [f["path"] for f in state["files"]], out_var.get().strip(), MODES[mode_seg.get()]
@@ -2152,6 +2183,7 @@ def launch():
                 return
         log.configure(state="normal"); log.delete("1.0", "end"); log.configure(state="disabled")
         prog.update(cur=0.0, tgt=0.0, stage="準備中", start=time.monotonic(), eta=None, color=ACCENT)
+        state["done"] = None
         set_running(True)
         opts = {"keep": clean_keep_var.get(), "header": clean_header_var.get(), "qcol": clean_qcol_var.get(),
                 "subitems": clean_sub_var.get(), "password": clean_pwd_var.get(),
