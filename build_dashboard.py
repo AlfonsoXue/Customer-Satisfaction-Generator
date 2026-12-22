@@ -38,14 +38,13 @@ YEAR_ITEMS = [
     ("機場臨櫃報到+登機服務",  ["報到櫃檯服務", "登機服務"]),
     ("貴賓室服務",            ["貴賓室人員服務", "貴賓室環境"]),
 ]
-# 各項目「預設目標值」，順序同 YEAR_ITEMS；None=不設目標。套用於下方歷史年度以外的所有年度(2026 起)。
-# 免改程式即可調整：GUI「目標值設定…」，或環境變數 EVA_TARGETS(見 resolve_targets)。
-DEFAULT_TARGETS = [4.49, 4.49, 4.29, 4.29, 4.41, 4.49, 4.29]
-# 歷史年度目標值：固定保留，不受 GUI/EVA_TARGETS 影響。
-# 日後目標值調整時，請先把舊年度的值加到這裡，再更新 DEFAULT_TARGETS。
-HISTORICAL_TARGETS = {
+# 各年度目標值，順序同 YEAR_ITEMS；None=不設目標。未列出的年度沿用前一個已列出年度的值(例：2027 沿用 2026)。
+# 目標值調整時，直接新增一個年度即可，舊年度的值會保留。
+# 免改程式調整單一年度：GUI「目標值設定…」，或環境變數 EVA_TARGETS(見 resolve_targets)。
+YEAR_TARGETS = {
     "2024": [4.37, 4.37, 4.37, 4.37, 4.37, None, None],
     "2025": [4.37, 4.37, 4.37, 4.37, 4.37, None, None],
+    "2026": [4.49, 4.49, 4.29, 4.29, 4.41, 4.49, 4.29],
 }
 # 「年度目標達成」頁固定列出的年度；資料中若有其他年度會自動加列
 BASE_YEARS = ["2024", "2025", "2026", "2027"]
@@ -62,18 +61,36 @@ def parse_target(value):
     return num
 
 
+def parse_year(value):
+    """將年份正規化為 4 位數字串(2000~2099)，否則丟 ValueError。"""
+    text = str(value).strip()
+    if not re.fullmatch(r"20[0-9]{2}", text):
+        raise ValueError(f"年份須為 2000～2099 的 4 位數字：{text}")
+    return text
+
+
+def targets_for(year, table=None):
+    """回傳某年度的目標值清單；該年度未列出時沿用前一個已列出年度，更早則全部不設目標。"""
+    table = YEAR_TARGETS if table is None else table
+    known = [y for y in table if y <= year]
+    return list(table[max(known)]) if known else [None] * len(YEAR_ITEMS)
+
+
 def resolve_targets(raw=None):
-    """回傳各項目目標值清單。raw 為 JSON 字串(EVA_TARGETS)，例：[4.49, 4.49, 4.29, 4.29, 4.41, 4.49, 4.29]；
-    順序同 YEAR_ITEMS，null=不設目標；未提供則用預設。格式錯誤時丟 ValueError，不會默默改用預設。"""
+    """回傳年度目標值對照表：以 YEAR_TARGETS 為底，再以 raw 覆蓋所列年度(其他年度不變)。
+    raw 為 JSON 字串(EVA_TARGETS)，例：{"2027": [4.5, 4.5, 4.3, 4.3, 4.45, 4.5, 4.3]}，順序同 YEAR_ITEMS，null=不設目標。
+    格式錯誤時丟 ValueError，不會默默改用預設。"""
+    table = dict(YEAR_TARGETS)
     if not raw:
-        return list(DEFAULT_TARGETS)
+        return table
     try:
-        vals = json.loads(raw)
-        if not isinstance(vals, list) or len(vals) != len(YEAR_ITEMS):
-            raise ValueError(f"須為 {len(YEAR_ITEMS)} 個目標值的清單")
-        return [parse_target(v) for v in vals]
-    except (ValueError, TypeError) as e:
+        for year, vals in json.loads(raw).items():
+            if not isinstance(vals, list) or len(vals) != len(YEAR_ITEMS):
+                raise ValueError(f"{year} 年須有 {len(YEAR_ITEMS)} 個目標值")
+            table[parse_year(year)] = [parse_target(v) for v in vals]
+    except (ValueError, TypeError, AttributeError) as e:
         raise ValueError(f"目標值設定(EVA_TARGETS)格式不正確：{e}")
+    return table
 
 
 def main():
@@ -591,11 +608,10 @@ def main():
                     18: "登機服務", 26: "客艙清潔"}
     DIM_ORDER = ["報到櫃檯服務", "貴賓室人員服務", "貴賓室環境", "登機服務", "客艙清潔"]
 
-    # 各年度目標值：歷史年度取 HISTORICAL_TARGETS；其餘(2026 起)一律套用本次設定值(GUI/EVA_TARGETS 或預設)
-    _targets = resolve_targets(os.environ.get("EVA_TARGETS"))
+    # 各年度目標值：預設見檔案開頭 YEAR_TARGETS，GUI/EVA_TARGETS 可覆蓋指定年度；成品中亦可再編修
+    _target_table = resolve_targets(os.environ.get("EVA_TARGETS"))
     _data_years = set(pd.to_numeric(df1["搭機年度"], errors="coerce").dropna().astype(int).astype(str))
-    YEAR_ROWS = sorted(set(BASE_YEARS) | _data_years)
-    YEAR_TARGETS = {y: list(HISTORICAL_TARGETS.get(y, _targets)) for y in YEAR_ROWS}
+    YEAR_ROWS = sorted(set(BASE_YEARS) | set(_target_table) | _data_years)
     # 「當年度」＝資料中最新的年度(年度篩選選「全部」時以此年度的目標值著色)
     _CUR_YEAR = max(_data_years) if _data_years else YEAR_ROWS[-1]
     MIN_N = 5   # 回覆人數 <= MIN_N 不列計滿意度平均(但回覆人數仍顯示)
@@ -1839,10 +1855,9 @@ def main():
         r = TG_R0 + yi
         yb = wsY.cell(row=r, column=2, value=yr); yb.font = F(11, True, EVA_GREEN); yb.alignment = C; yb.border = thin_box
         yb.fill = fill(EVA_LIGHT2 if yi % 2 else WHITE)
-        tgs = YEAR_TARGETS.get(yr, [None] * NI)
+        tgs = targets_for(yr, _target_table)
         for j in range(NI):
-            v = tgs[j] if j < len(tgs) else None
-            cell = wsY.cell(row=r, column=3 + j, value=v)
+            cell = wsY.cell(row=r, column=3 + j, value=tgs[j])
             cell.font = F(10.5, True, EVA_GOLD); cell.alignment = C; cell.number_format = "0.00"; cell.border = thin_box
             cell.fill = fill(INPUT_FILL)   # 黃底=可編修
 
