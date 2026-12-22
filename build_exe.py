@@ -5,7 +5,8 @@ import subprocess
 import sys
 
 REQUIRED = ["EVA_儀表板GUI.py", "build_dashboard.py", "EVA_Dashboard.spec", "eva.ico"]
-PACKAGES = ["pyinstaller", "pandas", "openpyxl", "pillow", "msoffcrypto-tool"]
+PACKAGES = ["pyinstaller", "pandas", "openpyxl", "pillow", "msoffcrypto-tool",
+            "customtkinter==6.0.0"]          # 介面套件固定版本，避免新版改動影響畫面
 if os.name == "nt":
     PACKAGES.append("pywin32")
 

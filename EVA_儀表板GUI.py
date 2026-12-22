@@ -17,7 +17,7 @@ import sys
 
 APP_TITLE = "旅客滿意度互動儀表板產生器"
 APP_SUBTITLE = "EVA AIR  Passenger Satisfaction Interactive Dashboard Builder"
-APP_VER = "v2.11"
+APP_VER = "v3.0"
 
 # EVA 品牌色
 EVA_GREEN = "#009639"   # PANTONE 355C 長榮綠(主體色；C100 M0 Y100 K0)
@@ -520,34 +520,127 @@ def _fmt_size(n):
         n /= 1024.0
 
 
-# ============================ 圖形介面 (純 tkinter；復古 Windows 95/2000 立體灰風格) ============================
+# 設定列圖示(60x60 去背 PNG)
+UI_ICONS = {
+    "file": (
+        "iVBORw0KGgoAAAANSUhEUgAAADwAAAA8CAYAAAA6/NlyAAACvklEQVR4AeyYv2sUQRTHv28lhiiIomipiEbBmFsVbETij0IL0cbawv9A"
+        "SHF3NlfI3QmKvWBlaxpNKSbBiIWFtwZFjPgHSNBGkDu9fc4Gzkuy3O3OZCf3NpllH7c7b+bd9/O+s8Wuhy12OODNbriZw6XCNZQLT1Dy"
+        "ZzONcuElSoUi7p46aKvx+sDFk3tA9AKg2yBMZBqgyyCqIQynUDmyCxYOfWDQVQs6VpckOoPWzhlU/N2rE+u/0wcm78D6/zZNBTqNFjKH"
+        "1gdOozW7Of4ydPQYZVQzG2DGHVQbZByMoA+PD/JeZ7W9swHuozaTFNEJNHk+C+h8AEdd60CXju+Nbk1DMvBiDCqCxvAcKqP7YrmUAzKA"
+        "CRzT64VXwLwQG4+gWyNqe5tBywCOUamBP0M/wOEEmD+ruzUnHUMEPTm+f00i8VYGMINiSkfahPrCTwz/Pt8TeojeQhNaBnCMdsVA5ctS"
+        "T2iiw9CElgvc5On/LybNHc/UHvi7og3dywh6uzeP8vhYd7DnFeQCE51TkN2XE1A/oKNgmuqN2c3IACZudyUZXhGNougfSlotA5jpVZLQ"
+        "VHkPiW9XMoC34TEY77ABhwzge41F1Bpn0eYxhLiYKpjfmPRHBnBH+f3gI+qN2VRBtNRZpvMrC1hHueFcB2zYuNwscw7nxipDoc5hw8bl"
+        "ZplzODdWGQp1Dhs2LifLIPgDgKUWui1tqbFiyjqHxVhhSYhz2FJjxZR1DouxwpIQ57Clxoop6xwWY4UlIc5hS40VU9Y5LMYKG0JUTeew"
+        "aoL+SXiEss8bGsANfaHuE0+KnlH4K8WswUwJW4na9J/hFp6DmQdD1Odfmb+h/ulrnxnLKX3gBx++q5XXFfRTMOYGHuAZgB8qHTeVrsRT"
+        "HzgqWQumUQtuoda4MPCoBpdQDSZRD95H0pLCDDipquD8lgP+BwAA//9BXwrmAAAABklEQVQDAJmtfIjHYzabAAAAAElFTkSuQmCC"),
+    "out": (
+        "iVBORw0KGgoAAAANSUhEUgAAADwAAAA8CAYAAAA6/NlyAAADlUlEQVR4AexYP2sUQRR/c0LgQkxlKWghCClym0oRbPUrCBYWgoURwRg1"
+        "tzYB4S5igk30A1j4FfIJJGUuBsHSwkLEJo1yRTL+3tuc5G5m9ryZ2Uv2smHezsz7N7/fvLnN7tbojP1VhCe94FWFqwrH3oG0sUZp8i0T"
+        "jGPnH5JvvEf65cIlIvWCiNCzYLySXMZ8bG28hPXhbYNZTd8ydAUqxkxYTRtctEVnOMVTjJdwPNzemSrC3ltXksCqwiUplDfMqsLeW1eS"
+        "wLNWYaoIl+RkesOsKuy9dSUJrCpckkJ5w4xX4ebCHK3OzXgjcQWuXpklzu2yj6gPJ8wk08Y2Kf2FulM/8elmcUQMbvc0WaTuzA/JnSaf"
+        "YmxoOOHu1GMidZ34T1Ed3Saljafow1qWY5OynJzrBjb0IQ9CJJww0TUTgFoHaf52ZZr+R5M2EIschq+2rGU45SoiED5Ys6+g8HXSo9JS"
+        "WcTakir1yqYeRRdOuL23TaRX7IuiSlItu9XQii9iDAMrsEar0+FRiIQT5tVbu69BepmHpqBaUjXT0qcRH/j2KXsTvUyyRm/u38chzOu3"
+        "djdIHz7joSmoWnN+GTcgbdgUafzecZODj2FkhZDd4FEMiUeY0bQ/r6PS9uOtam9A7QG79Ykm6JxkV1DZaGR53biEOaMcPVSFx4OiaG5Q"
+        "haqbOnFCDsklk2iX+IQZGh9vAmAeewliJYdXcE4QFfgBQADjzpq7vM2IGIm12cJ1xVS4h4uPpNbN3nR4L2Rxxx/u6etRLGFG1d7FgwmO"
+        "KI9zBT68Qbk+4cbiCTNGOaKoHo+tApv4WI1RlcMJP7lYxxtQEryqVA/EjETQic0wjKZIk4QY65CofMLNxhLVL/xGjh2Q3qfm/E2M/VtG"
+        "7NG/BIe0iP+zYb9ZxpQm+8i5I1gZMyauVnMZMr26n/VynSVVuyOjkEur845aHSWy1nkfkkpiM0yzMpZLH2bRHL+4CT+/et58KNDZe+/x"
+        "DCc+HsDEDzeM3YHLTXi6fs6I0crUGU5jVtgw2bAfwXITPnKYtK4iPGkVHeRTVXhwRyZtXlV40io6yGe0Citq4BET36CS0yOMaZCVaw79"
+        "aIQRUPbmJrz/q1tacjnY3YTffv8DwluQsrUtyrBbcbsJs7s+WEL3EVKW9oEyzE68+YTbe1/xGncXkr3O9V7rTm9/jxizk26RXy1zFj1J"
+        "U36FTxJZQWtXhAva2FOT9i8AAAD//5SAqbYAAAAGSURBVAMADzo8iFdtaZMAAAAASUVORK5CYII="),
+    "mode": (
+        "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"),
+    "target": (
+        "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"),
+    "clean": (
+        "iVBORw0KGgoAAAANSUhEUgAAADwAAAA8CAYAAAA6/NlyAAACVElEQVR4AeyZsUoDQRCG50J8BhXtBEELk9rWXrQVH8AHUNGLoKLkToOl"
+        "itgqNj5CWksxiWAj2AgidjYiUW+dUQLhbu9y7mUju5mwQ5Lbnfvnmz9FJslBnz0Y2HbD2WF22LIO8EfaMkMjOOxwpCWWXWCHLTM0ghPv"
+        "cKk4DeuFNXCLW0YF1Uy1R1B/L8iB3WIJBFyB43h4bNOooJqpdmLAwsNLDgxiNnzQvPdyhhhgaJoHGKlYyhAHfBJJN++CjAHkwOX6GXw6"
+        "I8i4irFtVohl+GgOAzFg4eElB6ZT+zdPUK5VMLbMivoBVO6eCUEW8cCy0xZcY2ALTExEYIcT22PBJjtsgYmJCOxwYnvCm6tTo1AqLPVs"
+        "fCQt0gzX8Yf36g6vTA5BPvcIwjlGvd6MkKRFmu7EMGoqLXXgfH5eSbEbSWJgTvU26sDwryOkdPRL0wR14GDgEoR4SSPS1TOkSdqKN1UH"
+        "3rt+Ba8+CAEsonZvRsggWPjRJG0UVVnqwC01v3bes/HRb1y0ZNWeIeYHANW7GZCX3WEDINtLZOD2btj4mh220dV2Jna4vRs2vtbrsDs1"
+        "g/9AbqQeH9cLeBZzNHZaH7BbPMXvNVX8B3IH699MFY6DZ3NVbBDmYoaGpQ9YQJbxUXn869QjfcCOeOskHrsvxHvsXsYNfcACjjLUdpgh"
+        "NzFVH7BX93E0GQcBJaxgO10ELgRfYzgC+nhey9IHTOXu1u7Bq5XTj48ND/zbB0rVFXqBdVWd4b79BYyNYmBsgtWLHbbaXoRjh7EJVi92"
+        "2Gp7Ea7vHP4GAAD//332tAsAAAAGSURBVAMAYAGriCIWmGoAAAAASUVORK5CYII="),
+}
+
+
+# ============================ 圖形介面 (CustomTkinter；Windows 11「設定」風格) ============================
 def launch():
-    import threading
-    import queue
+    import base64
     import datetime
+    import io
+    import queue
+    import threading
     import tkinter as tk
     from tkinter import filedialog, messagebox
 
-    # ---- 經典 3D 介面配色 / 字型 ----
-    GREY = "#d4d0c8"        # 3D 物件面(銀灰)
-    FIELD = "#ffffff"       # 輸入區(白)
-    INK = "#000000"
-    DKGREY = "#404040"
-    NAVY = "#000080"        # 進度條藍(經典)
-    FONT = ("新細明體", 9)
-    FONT_B = ("新細明體", 9, "bold")
-    FONT_TT = ("新細明體", 11, "bold")
-    FONT_LOG = ("Courier New", 9)
+    import customtkinter as ctk
+    from PIL import Image
 
-    state = {"files": [], "targets": None}      # targets：自訂目標值；None=使用引擎預設
-    log_q = queue.Queue()
-    prog = {"cur": 0.0, "tgt": 0.0, "run": False, "shown": True, "shim": 0, "stage": "", "label": None}
-
-    win = tk.Tk()
-    win.title(APP_TITLE)
-    win.configure(bg=GREY)
-    win.geometry("560x635")
-    win.minsize(520, 595)
+    # ---- 配色 / 字型 ----
+    BG, CARD, LINE = "#F3F3F3", "#FFFFFF", "#E2E2E2"
+    INK, MUTED, TRACK = "#1B1B1B", "#5F5F5F", "#E6E6E6"
+    ACCENT, ACCENT_HOVER, WARN = EVA_MID, "#00612A", "#B5261E"
 
     if sys.platform.startswith("win"):
         try:
@@ -555,125 +648,241 @@ def launch():
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("EVAAir.SatisfactionDashboard.Builder")
         except Exception:
             pass
-    try:
-        _icon = tk.PhotoImage(data=EVA_ICON_B64)
-        win.iconphoto(True, _icon); win._icon = _icon
-    except Exception:
-        pass
+    ctk.set_appearance_mode("light")
+    win = ctk.CTk(fg_color=BG)
+    win.title(APP_TITLE)
+    f_text = ctk.CTkFont(UIFONT, 14)
+    f_bold = ctk.CTkFont(UIFONT, 14, "bold")
+    f_small = ctk.CTkFont(UIFONT, 12)
+    f_title = ctk.CTkFont(UIFONT, 22, "bold")
 
-    # ---- 經典立體按鈕 ----
-    def cbtn(parent, text, cmd, width=None):
-        b = tk.Button(parent, text=text, command=cmd, bg=GREY, fg=INK, font=FONT,
-                      activebackground=GREY, activeforeground=INK, relief="raised", bd=2,
-                      padx=10, pady=2, highlightthickness=0, takefocus=1, cursor="arrow")
-        if width:
-            b.configure(width=width)
-        return b
+    # 視窗高度依螢幕(含縮放比例)調整；內容放不下時中間區域可捲動
+    scale = ctk.ScalingTracker.get_window_scaling(win)
+    win_h = int(min(740, max(520, win.winfo_screenheight() / scale - 90)))
+    win.geometry(f"860x{win_h}")
+    win.minsize(760, 520)
 
-    # ---- 原生選單列 ----
-    menubar = tk.Menu(win)
-    m_file = tk.Menu(menubar, tearoff=0, font=FONT)
-    m_file.add_command(label="新增資料檔…", command=lambda: do_add())
-    m_file.add_command(label="設定匯出檔…", command=lambda: choose_out())
-    m_file.add_separator()
-    m_file.add_command(label="結束", command=win.destroy)
-    menubar.add_cascade(label="檔案(F)", menu=m_file)
-    m_edit = tk.Menu(menubar, tearoff=0, font=FONT)
-    m_edit.add_command(label="移除選取", command=lambda: do_remove())
-    m_edit.add_command(label="清空清單", command=lambda: do_clear())
-    menubar.add_cascade(label="編輯(E)", menu=m_edit)
-    m_help = tk.Menu(menubar, tearoff=0, font=FONT)
-    m_help.add_command(label="關於本程式…",
-                       command=lambda: messagebox.showinfo(
-                           "關於",
-                           f"{APP_TITLE}\n{APP_SUBTITLE}　{APP_VER}\n\n長榮航空 運航管理部 客運運務課"))
-    menubar.add_cascade(label="說明(H)", menu=m_help)
-    win.configure(menu=menubar)
+    app_icon = tk.PhotoImage(data=EVA_ICON_B64)
 
-    # ---- 頂部資訊區（標題在左、長榮 LOGO 在右）----
-    info = tk.Frame(win, bg=GREY)
-    info.pack(side="top", fill="x", padx=10, pady=(8, 2))
-    # 右側：長榮 LOGO（先放，靠右）
-    try:
-        _hdr_logo = tk.PhotoImage(data=EVA_LOGO_HDR_B64)
-        win._hdr_logo = _hdr_logo            # 保留參照避免被回收
-        tk.Label(info, image=_hdr_logo, bg=GREY).pack(side="right", anchor="e", padx=(8, 2))
-    except Exception:
-        pass
-    # 左側：標題與副標
-    _titlebox = tk.Frame(info, bg=GREY)
-    _titlebox.pack(side="left", anchor="w")
-    tk.Label(_titlebox, text=APP_TITLE, bg=GREY, fg=INK, font=FONT_TT).pack(anchor="w")
-    tk.Label(_titlebox, text=f"{APP_SUBTITLE}    版本 {APP_VER}", bg=GREY, fg=NAVY, font=FONT).pack(anchor="w", pady=(1, 0))
-    tk.Frame(win, height=2, bd=1, relief="sunken", bg=GREY).pack(side="top", fill="x", padx=10, pady=(4, 6))
+    def set_icon(w):
+        """CustomTkinter 會在視窗建立後約 0.2 秒套用自己的圖示，故延後再設定一次。"""
+        def _apply():
+            try:
+                w.iconphoto(w is win, app_icon)
+            except Exception:
+                pass
+        _apply()
+        w.after(400, _apply)
+    set_icon(win)
 
-    # ---- 底部狀態列(凹陷) ----
-    status_var = tk.StringVar(value="就緒")
-    tk.Label(win, textvariable=status_var, bg=GREY, fg=INK, font=FONT, anchor="w",
-             relief="sunken", bd=1, padx=4).pack(side="bottom", fill="x", padx=10, pady=(2, 8))
+    def image(b64, height):
+        im = Image.open(io.BytesIO(base64.b64decode(b64)))
+        return ctk.CTkImage(im, size=(round(im.width * height / im.height), height))
+    icons = {k: image(v, 20) for k, v in UI_ICONS.items()}
 
-    # ---- 記錄(凹陷白底) ----
-    logf = tk.Frame(win, bg=GREY)
-    logf.pack(side="bottom", fill="x", padx=10, pady=(2, 2))
-    tk.Label(logf, text="處理記錄：", bg=GREY, fg=INK, font=FONT).pack(anchor="w")
-    log = tk.Text(logf, height=6, bg=FIELD, fg=INK, font=FONT_LOG, relief="sunken", bd=2, wrap="word")
-    log.pack(fill="x")
-    log.configure(state="disabled")
+    # ---- 共用元件 ----
+    def label(parent, text="", font=None, color=INK, **kw):
+        return ctk.CTkLabel(parent, text=text, font=font or f_text, text_color=color, anchor="w", justify="left", **kw)
 
-    # ---- 進度條(經典藍色分段；凹陷溝槽) ----
-    PBAR_H = 18
-    ptrough = tk.Frame(win, bg=FIELD, bd=2, relief="sunken")
-    ptrough.pack(side="bottom", fill="x", padx=10, pady=(2, 2))
-    pcanvas = tk.Canvas(ptrough, height=PBAR_H, bg=FIELD, highlightthickness=0, bd=0)
-    pcanvas.pack(fill="both", padx=1, pady=1)
+    def button(parent, text, cmd, primary=False, width=0):
+        colors = (dict(fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color="#FFFFFF", border_width=0) if primary else
+                  dict(fg_color="#FDFDFD", hover_color="#F0F0F0", text_color=INK, border_width=1, border_color="#D0D0D0"))
+        return ctk.CTkButton(parent, text=text, command=cmd, height=34, width=width, corner_radius=4,
+                             font=f_bold if primary else f_text, **colors)
 
-    def draw_progress(pct, show=True, shimmer=None, label=None):
-        pcanvas.delete("all")
-        w = pcanvas.winfo_width() or 1
-        h = pcanvas.winfo_height() or PBAR_H
-        pct = max(0.0, min(100.0, float(pct)))
-        fillw = w * pct / 100.0
-        bw, gap = 8, 2
-        x = 1
-        while x + 1 < fillw and x < w:
-            x2 = min(x + bw, fillw, w - 1)
-            pcanvas.create_rectangle(x, 1, x2, h - 1, fill=NAVY, outline="")
-            x += bw + gap
-    pcanvas.bind("<Configure>", lambda e: draw_progress(prog["cur"], prog["shown"]))
+    def entry(parent, var, **kw):
+        return ctk.CTkEntry(parent, textvariable=var, font=f_text, height=32, corner_radius=4, border_width=1,
+                            border_color="#CFCFCF", fg_color="#FFFFFF", text_color=INK, **kw)
 
-    # ---- 執行列 ----
-    runrow = tk.Frame(win, bg=GREY)
-    runrow.pack(side="bottom", fill="x", padx=10, pady=(6, 2))
-    run_btn = cbtn(runrow, "開始產生", lambda: on_run(), width=12)
-    run_btn.pack(side="left")
-    tk.Label(runrow, text="（讀取所選檔案，不複製、不建立資料夾）", bg=GREY, fg=DKGREY, font=FONT).pack(side="left", padx=(10, 0))
+    def checkbox(parent, text, var, **kw):
+        return ctk.CTkCheckBox(parent, text=text, variable=var, font=f_text, text_color=INK, checkbox_width=20,
+                               checkbox_height=20, corner_radius=4, border_width=1, fg_color=ACCENT,
+                               hover_color=ACCENT_HOVER, **kw)
 
-    # ---- 群組②：匯出設定 ----
-    g2 = tk.LabelFrame(win, text=" 匯出設定 ", bg=GREY, fg=INK, font=FONT, relief="groove", bd=2)
-    g2.pack(side="bottom", fill="x", padx=10, pady=(4, 2))
-    r2 = tk.Frame(g2, bg=GREY); r2.pack(fill="x", padx=8, pady=(8, 2))
-    tk.Label(r2, text="匯出檔：", bg=GREY, fg=INK, font=FONT).pack(side="left")
-    out_var = tk.StringVar(value=os.path.join(app_dir(), "EVA_旅客滿意度互動分析.xlsx"))
-    out_entry = tk.Entry(r2, textvariable=out_var, font=FONT, bg=FIELD, relief="sunken", bd=2)
-    out_entry.pack(side="left", fill="x", expand=True, padx=(4, 6))
-    choose_btn = cbtn(r2, "選擇…", lambda: choose_out())
-    choose_btn.pack(side="left")
-    r2b = tk.Frame(g2, bg=GREY); r2b.pack(fill="x", padx=8, pady=(4, 8))
-    tk.Label(r2b, text="模式：", bg=GREY, fg=INK, font=FONT).pack(side="left")
-    mode_var = tk.StringVar(value="FULL")
-    radio_full = tk.Radiobutton(r2b, text="重建所有頁籤 (FULL)", value="FULL", variable=mode_var,
-                                bg=GREY, fg=INK, font=FONT, activebackground=GREY, selectcolor=FIELD, highlightthickness=0)
-    radio_full.pack(side="left", padx=(4, 12))
-    radio_data = tk.Radiobutton(r2b, text="僅更新資料明細與標題 (DATABASE_ONLY)", value="DATA_ONLY", variable=mode_var,
-                                bg=GREY, fg=INK, font=FONT, activebackground=GREY, selectcolor=FIELD, highlightthickness=0)
-    radio_data.pack(side="left")
-    r2t = tk.Frame(g2, bg=GREY); r2t.pack(fill="x", padx=8, pady=(0, 8))
-    tk.Label(r2t, text="目標：", bg=GREY, fg=INK, font=FONT).pack(side="left")
-    target_btn = cbtn(r2t, "目標值設定…", lambda: open_target_settings())
-    target_btn.pack(side="left", padx=(4, 0))
-    target_hint = tk.Label(r2t, text="（使用預設目標值）", bg=GREY, fg=DKGREY, font=FONT)
-    target_hint.pack(side="left", padx=(8, 0))
+    def segmented(parent, values, cmd, width):
+        return ctk.CTkSegmentedButton(parent, values=values, command=cmd, width=width, dynamic_resizing=False, font=f_text, height=34, corner_radius=5,
+                                      border_width=2, fg_color=TRACK, unselected_color=TRACK,
+                                      unselected_hover_color="#DADADA", selected_color=ACCENT,
+                                      selected_hover_color=ACCENT_HOVER, text_color="#FFFFFF")
 
+    def fix_segment_colors(seg):
+        """未選取的選項用深色字(元件本身只支援單一文字色)。"""
+        for value, btn in seg._buttons_dict.items():
+            btn.configure(text_color="#FFFFFF" if value == seg.get() else INK)
+
+    def shorten(text, limit=70):
+        """路徑過長時省略中間，保留開頭與檔名。"""
+        return text if len(text) <= limit else f"{text[:limit // 3]}…{text[-(limit - limit // 3 - 1):]}"
+
+    def card(parent):
+        fr = ctk.CTkFrame(parent, fg_color=CARD, border_color=LINE, border_width=1, corner_radius=8)
+        fr.pack(fill="x", pady=(0, 8))
+        return fr
+
+    def setting_row(icon, title):
+        """設定列：左側圖示＋標題＋說明，右側放控制項；回傳 (右側容器, 說明標籤)。"""
+        fr = card(content)
+        fr.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(fr, text="", image=icons[icon]).grid(row=0, column=0, padx=(16, 14), pady=14)
+        box = ctk.CTkFrame(fr, fg_color="transparent")
+        box.grid(row=0, column=1, sticky="ew", pady=10)
+        label(box, title, f_bold, height=22).pack(anchor="w")
+        desc = label(box, "", f_small, MUTED, height=18)
+        desc.pack(anchor="w")
+        right = ctk.CTkFrame(fr, fg_color="transparent")
+        right.grid(row=0, column=2, padx=(12, 16))
+        return right, desc
+
+    def dialog(title):
+        """建立設定對話框，回傳 (視窗, 內容區, 按鈕列)。"""
+        dlg = ctk.CTkToplevel(win, fg_color=BG)
+        dlg.title(title)
+        dlg.resizable(False, False)
+        dlg.transient(win)
+        set_icon(dlg)
+        body = ctk.CTkFrame(dlg, fg_color=CARD, border_color=LINE, border_width=1, corner_radius=8)
+        body.pack(fill="both", expand=True, padx=16, pady=(16, 12))
+        inner = ctk.CTkFrame(body, fg_color="transparent")
+        inner.pack(padx=20, pady=16)
+        btns = ctk.CTkFrame(dlg, fg_color="transparent")
+        btns.pack(fill="x", padx=16, pady=(0, 16))
+        return dlg, inner, btns
+
+    def show_dialog(dlg, focus):
+        dlg.update_idletasks()
+        x = win.winfo_rootx() + (win.winfo_width() - dlg.winfo_reqwidth()) // 2
+        dlg.geometry(f"+{max(x, 0)}+{max(win.winfo_rooty() + 60, 0)}")
+        dlg.wait_visibility()
+        dlg.grab_set()
+        focus.focus_set()
+        dlg.wait_window()
+
+    # ---- 狀態 ----
+    state = {"files": [], "targets": None, "running": False}      # targets：自訂目標值；None=使用引擎預設
+    log_q = queue.Queue()
+    prog = {"cur": 0.0, "tgt": 0.0, "stage": ""}
+    MODES = {"重建所有頁籤": "FULL", "僅更新資料與標題": "DATA_ONLY"}
+    CLEANS = {"自動偵測": "auto", "一律清理": "force", "不清理": "off"}
+    out_var = tk.StringVar(win, os.path.join(app_dir(), "EVA_旅客滿意度互動分析.xlsx"))
+    clean_keep_var = tk.StringVar(win, "14 16 17 18 26")
+    clean_header_var = tk.StringVar(win, "3")
+    clean_qcol_var = tk.StringVar(win, "題號")
+    clean_sub_var = tk.BooleanVar(win, False)
+    clean_pwd_var = tk.StringVar(win, "")          # 檔案開啟密碼(常為人事代號)
+    # 清理後另存乾淨檔(預設網路資料夾，可修改)；檔名自動為「全球顧客滿意度 (MMMYYYY)_cleaned.xlsx」
+    DEFAULT_CLEAN_DIR = (r"\\omdfile\omd\PMS\17.WS服務檢討會-顧客滿意度與OCSS"
+                         r"\01 全球滿意度彙整\01 顧客滿意度統計\滿意度資料庫\RAW DATA")
+    clean_save_var = tk.BooleanVar(win, True)
+    clean_savedir_var = tk.StringVar(win, DEFAULT_CLEAN_DIR)
+
+    # ---------------- 版面：標題 / 可捲動設定區 / 固定於底部的執行區 ----------------
+    head = ctk.CTkFrame(win, fg_color="transparent")
+    head.pack(side="top", fill="x", padx=28, pady=(16, 10))
+    titles = ctk.CTkFrame(head, fg_color="transparent")
+    titles.pack(side="left")
+    label(titles, APP_TITLE, f_title, height=30).pack(anchor="w")
+    label(titles, f"版本 {APP_VER}　長榮航空 運航管理部 客運運務課", f_small, MUTED, height=18).pack(anchor="w")
+    ctk.CTkLabel(head, text="", image=image(EVA_LOGO_HDR_B64, 36)).pack(side="right")
+
+    run_card = ctk.CTkFrame(win, fg_color=CARD, border_color=LINE, border_width=1, corner_radius=8)
+    run_card.pack(side="bottom", fill="x", padx=28, pady=(6, 18))
+    content = ctk.CTkScrollableFrame(win, fg_color="transparent", corner_radius=0)
+    content.pack(side="top", fill="both", expand=True, padx=(28, 8))
+
+    def sync_scrollbar(_e=None):
+        """內容放得下時讓捲軸隱形(保留位置，避免版面左右跳動)。"""
+        need = content.winfo_reqheight() > content._parent_canvas.winfo_height() + 1
+        content.configure(scrollbar_button_color="#C9C9C9" if need else BG,
+                          scrollbar_button_hover_color="#A8A8A8" if need else BG)
+    content.bind("<Configure>", sync_scrollbar, add="+")
+    content._parent_canvas.bind("<Configure>", sync_scrollbar, add="+")
+
+    # ---- 資料檔 ----
+    fc = card(content)
+    top = ctk.CTkFrame(fc, fg_color="transparent")
+    top.pack(fill="x", padx=16, pady=(10, 8))
+    box = ctk.CTkFrame(top, fg_color="transparent")
+    box.pack(side="left")
+    label(box, "資料檔", f_bold, height=22).pack(anchor="w")
+    files_desc = label(box, "", f_small, MUTED, height=18)
+    files_desc.pack(anchor="w")
+    add_btn = button(top, "＋ 新增檔案", lambda: do_add(), width=112)
+    add_btn.pack(side="right")
+    clear_btn = button(top, "清空", lambda: do_clear(), width=64)
+    clear_btn.pack(side="right", padx=(0, 8))
+    file_box = ctk.CTkFrame(fc, fg_color="transparent")
+
+    # ---- 匯出檔 / 產生模式 / 目標值 / 資料清理 ----
+    right, out_desc = setting_row("out", "匯出檔")
+    choose_btn = button(right, "變更…", lambda: choose_out(), width=72)
+    choose_btn.pack()
+    right, mode_desc = setting_row("mode", "產生模式")
+    mode_seg = segmented(right, list(MODES), lambda _v: sync_mode(), 310)
+    mode_seg.set("重建所有頁籤")
+    mode_seg.pack()
+    right, target_desc = setting_row("target", "目標值")
+    target_btn = button(right, "設定…", lambda: open_target_settings(), width=72)
+    target_btn.pack()
+    right, clean_desc = setting_row("clean", "資料清理")
+    clean_seg = segmented(right, list(CLEANS), lambda _v: sync_clean(), 282)
+    clean_seg.set("自動偵測")
+    clean_seg.pack(side="left")
+    clean_btn = button(right, "設定…", lambda: open_clean_settings(), width=72)
+    clean_btn.pack(side="left", padx=(8, 0))
+
+    # ---- 執行區 ----
+    run_top = ctk.CTkFrame(run_card, fg_color="transparent")
+    run_top.pack(fill="x", padx=16, pady=12)
+    run_btn = button(run_top, "開始產生", lambda: on_run(), primary=True, width=116)
+    run_btn.pack(side="right", padx=(16, 0))
+    run_left = ctk.CTkFrame(run_top, fg_color="transparent")
+    run_left.pack(side="left", fill="x", expand=True)
+    status = label(run_left, "就緒", f_bold, height=22)
+    status.pack(anchor="w")
+    bar = ctk.CTkProgressBar(run_left, height=6, corner_radius=3, fg_color=TRACK, progress_color=TRACK)
+    bar.set(0)
+    bar.pack(fill="x", pady=(5, 3))
+    log_btn = ctk.CTkButton(run_left, text="檢視處理記錄 ▾", command=lambda: show_log(not log.winfo_manager()),
+                            font=f_small, height=22, width=0, corner_radius=4, fg_color="transparent",
+                            hover_color="#F0F0F0", text_color=MUTED, anchor="w")
+    log_btn.pack(anchor="w")
+    log = ctk.CTkTextbox(run_card, height=150, font=f_small, fg_color="#FAFAFA", text_color=INK, border_width=1,
+                         border_color=LINE, corner_radius=4, wrap="word", state="disabled")
+
+    def show_log(show):
+        if show:
+            log.pack(fill="x", padx=16, pady=(0, 14))
+            log.see("end")
+        else:
+            log.pack_forget()
+        log_btn.configure(text="收合處理記錄 ▴" if show else "檢視處理記錄 ▾")
+
+    # ---------------- 說明文字同步 ----------------
+    def sync_out(*_a):
+        out_desc.configure(text=shorten(out_var.get()))
+
+    def sync_mode():
+        fix_segment_colors(mode_seg)
+        mode_desc.configure(text="內容最完整，請選入所有月份的檔案；會覆蓋分析頁的手動修改"
+                            if MODES[mode_seg.get()] == "FULL" else
+                            "只加入新的問卷，並更新標題與選單；保留分析頁的手動修改")
+
+    def sync_target():
+        target_desc.configure(text=f"已自訂 {next(iter(state['targets']))} 年目標值" if state["targets"] else "使用預設目標值")
+
+    def sync_clean():
+        fix_segment_colors(clean_seg)
+        mode = CLEANS[clean_seg.get()]
+        text = {"auto": "有浮水印或標題不在第 1 列時才清理",
+                "force": f"保留題號 {clean_keep_var.get().strip()}，標題第 {clean_header_var.get().strip()} 列",
+                "off": "直接讀取，不清理"}[mode]
+        if mode != "off" and clean_save_var.get():
+            text += "；清理後另存一份"
+        if clean_pwd_var.get().strip():
+            text += "；已設檔案密碼"
+        clean_desc.configure(text=text)
+
+    # ---------------- 目標值設定 ----------------
     def open_target_settings():
         win.configure(cursor="watch"); win.update_idletasks()
         try:
@@ -681,34 +890,18 @@ def launch():
         finally:
             win.configure(cursor="")
         items = [nm for nm, _ in engine.YEAR_ITEMS]
-
-        dlg = tk.Toplevel(win)
-        dlg.title("目標值設定")
-        dlg.configure(bg=GREY)
-        dlg.resizable(False, False)
-        dlg.transient(win)
-        try:
-            dlg.iconphoto(False, win._icon)
-        except Exception:
-            pass
-        body = tk.Frame(dlg, bg=GREY)
-        body.pack(fill="both", expand=True, padx=14, pady=12)
-        tk.Label(body, text="設定各項目的滿意度目標值：", bg=GREY, fg=INK, font=FONT_B)\
-            .grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
-        tk.Label(body, text="適用年度：", bg=GREY, fg=INK, font=FONT_B, anchor="e")\
-            .grid(row=1, column=0, sticky="e", pady=(2, 6), padx=(0, 6))
+        dlg, body, btns = dialog("目標值設定")
+        label(body, "設定各項目的滿意度目標值", f_bold).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        label(body, "適用年度").grid(row=1, column=0, sticky="w", pady=(0, 8), padx=(0, 28))
         year_var = tk.StringVar(dlg)
-        year_ent = tk.Entry(body, textvariable=year_var, font=FONT_B, bg=FIELD, relief="sunken", bd=2,
-                            width=8, justify="center")
-        year_ent.grid(row=1, column=1, sticky="w", pady=(2, 6))
+        year_ent = entry(body, year_var, width=90, justify="center")
+        year_ent.grid(row=1, column=1, sticky="e", pady=(0, 8))
         cells = []                                   # 依項目順序：(StringVar, Entry)
         for i, nm in enumerate(items, 2):
-            tk.Label(body, text=nm + "：", bg=GREY, fg=INK, font=FONT, anchor="e")\
-                .grid(row=i, column=0, sticky="e", pady=2, padx=(0, 6))
+            label(body, nm).grid(row=i, column=0, sticky="w", pady=3, padx=(0, 28))
             var = tk.StringVar(dlg)
-            ent = tk.Entry(body, textvariable=var, font=FONT, bg=FIELD, relief="sunken", bd=2,
-                           width=8, justify="center")
-            ent.grid(row=i, column=1, sticky="w", pady=2)
+            ent = entry(body, var, width=90, justify="center")
+            ent.grid(row=i, column=1, sticky="e", pady=3)
             cells.append((var, ent))
 
         shown = []                                   # 最近一次由程式帶入的內容；用來判斷使用者是否改過
@@ -739,13 +932,12 @@ def launch():
         else:
             _reset()
         year_var.trace_add("write", _on_year)
-        tk.Label(body, text="只調整所選年度，過去年度的目標值不變。留空表示不設目標。",
-                 bg=GREY, fg=DKGREY, font=FONT)\
-            .grid(row=2 + len(items), column=0, columnspan=2, sticky="w", pady=(8, 0))
+        label(body, "只調整所選年度，過去年度的目標值不變。\n留空表示不設目標。", f_small, MUTED)\
+            .grid(row=2 + len(items), column=0, columnspan=2, sticky="w", pady=(10, 0))
 
         def _bad(ent, msg):
             messagebox.showwarning("設定錯誤", msg, parent=dlg)
-            ent.focus_set(); ent.selection_range(0, "end")
+            ent.focus_set(); ent.select_range(0, "end")
 
         def _ok():
             try:
@@ -759,255 +951,129 @@ def launch():
                 except ValueError:
                     return _bad(ent, f"「{nm}」的目標值須為 1～5 的數字，或留空。")
             state["targets"] = None if values == engine.targets_for(year) else {year: values}
-            target_hint.configure(text=f"（已自訂 {year} 年目標值）" if state["targets"] else "（使用預設目標值）")
+            sync_target()
             dlg.destroy()
 
-        btnrow = tk.Frame(dlg, bg=GREY)
-        btnrow.pack(fill="x", padx=14, pady=(0, 12))
-        cbtn(btnrow, "還原預設", _reset).pack(side="left")
-        cbtn(btnrow, "取消", dlg.destroy).pack(side="right")
-        cbtn(btnrow, "確定", _ok).pack(side="right", padx=(0, 6))
-        dlg.update_idletasks()
-        x = win.winfo_rootx() + (win.winfo_width() - dlg.winfo_reqwidth()) // 2
-        dlg.geometry(f"+{max(x, 0)}+{max(win.winfo_rooty() + 80, 0)}")
-        dlg.grab_set()
-        cells[0][1].focus_set()
-        dlg.wait_window()
+        button(btns, "還原預設", _reset, width=92).pack(side="left")
+        button(btns, "取消", dlg.destroy, width=80).pack(side="right")
+        button(btns, "確定", _ok, primary=True, width=80).pack(side="right", padx=(0, 8))
+        show_dialog(dlg, cells[0][1])
 
-    r2c = tk.Frame(g2, bg=GREY); r2c.pack(fill="x", padx=8, pady=(0, 8))
-    tk.Label(r2c, text="清理：", bg=GREY, fg=INK, font=FONT).pack(side="left")
-    # 清理模式：auto=自動偵測(僅浮水印/標題非首列才清理)、force=一律清理、off=不清理
-    clean_mode_var = tk.StringVar(value="auto")
-    clean_var = tk.BooleanVar(value=False)   # 保留以相容舊呼叫(未使用)
-    # 清理自訂設定(預設沿用 survey_cleaner)
-    clean_keep_var = tk.StringVar(value="14 16 17 18 26")
-    clean_header_var = tk.StringVar(value="3")
-    clean_qcol_var = tk.StringVar(value="題號")
-    clean_sub_var = tk.BooleanVar(value=False)
-    clean_pwd_var = tk.StringVar(value="")          # 檔案開啟密碼(常為人事代號)
-    # 清理後另存乾淨檔(預設網路資料夾，可修改)；檔名自動為「全球顧客滿意度 (MMMYYYY)_cleaned.xlsx」
-    DEFAULT_CLEAN_DIR = (r"\\omdfile\omd\PMS\17.WS服務檢討會-顧客滿意度與OCSS"
-                         r"\01 全球滿意度彙整\01 顧客滿意度統計\滿意度資料庫\RAW DATA")
-    clean_save_var = tk.BooleanVar(value=True)
-    clean_savedir_var = tk.StringVar(value=DEFAULT_CLEAN_DIR)
-    clean_radios = []
-    for _txt, _val in (("自動偵測", "auto"), ("一律清理", "force"), ("不清理", "off")):
-        _rb = tk.Radiobutton(r2c, text=_txt, value=_val, variable=clean_mode_var,
-                             bg=GREY, fg=INK, font=FONT, activebackground=GREY, selectcolor=FIELD,
-                             highlightthickness=0, command=lambda: _sync_clean_state())
-        _rb.pack(side="left", padx=(0, 8))
-        clean_radios.append(_rb)
-    clean_set_btn = cbtn(r2c, "清理設定…", lambda: open_clean_settings())
-    clean_set_btn.pack(side="left", padx=(4, 0))
-    clean_hint = tk.Label(r2c, text="", bg=GREY, fg=DKGREY, font=FONT)
-    clean_hint.pack(side="left", padx=(8, 0))
-
-    def _clean_summary():
-        s = (f"保留題號 {clean_keep_var.get().strip()}"
-             f"{'、含子題' if clean_sub_var.get() else ''}")
-        if clean_mode_var.get() == "force":
-            s += f"、標題第 {clean_header_var.get().strip()} 列"
-        if clean_pwd_var.get().strip():
-            s += "、已設密碼"
-        return s
-
-    def _sync_clean_state():
-        mode = clean_mode_var.get()
-        has_pwd = bool(clean_pwd_var.get().strip())
-        try:
-            clean_set_btn.configure(state="normal")   # 一律可開(密碼解鎖也在此設定)
-        except Exception:
-            pass
-        if mode == "auto":
-            _t = "（自動偵測：有浮水印或標題非首列才清理）"
-        elif mode == "force":
-            _t = "（" + _clean_summary() + "）"
-        else:  # off
-            _t = "（未清理；已設解鎖密碼）" if has_pwd else "（不清理）"
-        clean_hint.configure(text=_t)
-
+    # ---------------- 資料清理設定 ----------------
     def open_clean_settings():
-        _snap = (clean_keep_var.get(), clean_header_var.get(), clean_qcol_var.get(),
-                 bool(clean_sub_var.get()), clean_pwd_var.get(),
-                 bool(clean_save_var.get()), clean_savedir_var.get())
-        dlg = tk.Toplevel(win)
-        dlg.title("資料清理設定")
-        dlg.configure(bg=GREY)
-        dlg.resizable(False, False)
-        dlg.transient(win)
-        try:
-            dlg.iconphoto(False, win._icon)
-        except Exception:
-            pass
+        variables = (clean_keep_var, clean_header_var, clean_qcol_var, clean_sub_var, clean_pwd_var,
+                     clean_save_var, clean_savedir_var)
+        snap = [v.get() for v in variables]
+        dlg, body, btns = dialog("資料清理設定")
 
-        body = tk.Frame(dlg, bg=GREY)
-        body.pack(fill="both", expand=True, padx=14, pady=12)
-        tk.Label(body, text="設定「產出儀表板前」的資料清理規則：",
-                 bg=GREY, fg=INK, font=FONT_B).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        def _row(r, text, hint=None):
+            label(body, text).grid(row=r, column=0, sticky="w", padx=(0, 20), pady=(6, 0))
+            if hint:
+                label(body, hint, f_small, MUTED, height=18).grid(row=r + 1, column=1, sticky="w")
 
-        def _lab(r, text):
-            tk.Label(body, text=text, bg=GREY, fg=INK, font=FONT, anchor="e", width=12)\
-                .grid(row=r, column=0, sticky="e", pady=3, padx=(0, 6))
-
-        _lab(1, "保留題號：")
-        e_keep = tk.Entry(body, textvariable=clean_keep_var, font=FONT, bg=FIELD, relief="sunken", bd=2, width=30)
-        e_keep.grid(row=1, column=1, sticky="we", pady=3)
-        tk.Label(body, text="多個題號以空白或逗號分隔，例：14 16 17 18 26",
-                 bg=GREY, fg=DKGREY, font=FONT).grid(row=2, column=1, sticky="w")
-
-        _lab(3, "標題所在列：")
-        tk.Spinbox(body, from_=1, to=50, textvariable=clean_header_var, font=FONT,
-                   bg=FIELD, relief="sunken", bd=2, width=6, justify="center")\
-            .grid(row=3, column=1, sticky="w", pady=3)
-        tk.Label(body, text="僅「一律清理」採用此列；「自動偵測」會自動找出標題列(浮水印時通常為第 3 列)",
-                 bg=GREY, fg=DKGREY, font=FONT).grid(row=4, column=1, sticky="w")
-
-        _lab(5, "題號欄位名稱：")
-        tk.Entry(body, textvariable=clean_qcol_var, font=FONT, bg=FIELD, relief="sunken", bd=2, width=16)\
-            .grid(row=5, column=1, sticky="w", pady=3)
-        tk.Label(body, text="用來辨識題號的欄位標題（找不到此欄的工作表會原樣保留）",
-                 bg=GREY, fg=DKGREY, font=FONT).grid(row=6, column=1, sticky="w")
-
-        tk.Checkbutton(body, text="一併保留子題（例：16.1 視為 16）", variable=clean_sub_var,
-                       bg=GREY, fg=INK, font=FONT, activebackground=GREY, selectcolor=FIELD,
-                       highlightthickness=0).grid(row=7, column=1, sticky="w", pady=(6, 0))
-
-        _lab(8, "檔案密碼：")
-        pwf = tk.Frame(body, bg=GREY)
-        pwf.grid(row=8, column=1, sticky="w", pady=3)
-        e_pwd = tk.Entry(pwf, textvariable=clean_pwd_var, font=FONT, bg=FIELD,
-                         relief="sunken", bd=2, width=20, show="●")
+        _row(0, "保留題號", "多個題號以空白或逗號分隔")
+        e_keep = entry(body, clean_keep_var, width=380)
+        e_keep.grid(row=0, column=1, sticky="w", pady=(6, 0))
+        checkbox(body, "一併保留子題（例：16.1 視為 16）", clean_sub_var).grid(row=2, column=1, sticky="w", pady=(4, 6))
+        _row(3, "標題所在列", "僅「一律清理」使用；「自動偵測」會自動尋找標題列")
+        e_header = entry(body, clean_header_var, width=80, justify="center")
+        e_header.grid(row=3, column=1, sticky="w", pady=(6, 0))
+        _row(5, "題號欄位名稱", "找不到此欄的工作表會保留全部資料列")
+        entry(body, clean_qcol_var, width=180).grid(row=5, column=1, sticky="w", pady=(6, 0))
+        _row(7, "檔案密碼", "通常為人事代號；檔案沒有密碼時留空")
+        pw = ctk.CTkFrame(body, fg_color="transparent")
+        pw.grid(row=7, column=1, sticky="w", pady=(6, 0))
+        e_pwd = entry(pw, clean_pwd_var, width=180, show="●")
         e_pwd.pack(side="left")
-        _pwd_show = tk.BooleanVar(value=False)
-        tk.Checkbutton(pwf, text="顯示", variable=_pwd_show,
-                       command=lambda: e_pwd.configure(show="" if _pwd_show.get() else "●"),
-                       bg=GREY, fg=INK, font=FONT, activebackground=GREY, selectcolor=FIELD,
-                       highlightthickness=0).pack(side="left", padx=(6, 0))
-        tk.Label(body, text="受密碼保護的檔案以此密碼解鎖（通常為人事代號）；未設密碼者留空即可",
-                 bg=GREY, fg=DKGREY, font=FONT).grid(row=9, column=1, sticky="w")
+        pwd_show = tk.BooleanVar(dlg, False)
+        checkbox(pw, "顯示", pwd_show, width=70,
+                 command=lambda: e_pwd.configure(show="" if pwd_show.get() else "●")).pack(side="left", padx=(10, 0))
+        checkbox(body, "清理後另存一份乾淨檔", clean_save_var).grid(row=9, column=1, sticky="w", pady=(14, 0))
+        _row(10, "另存資料夾", "檔名為「全球顧客滿意度 (MMMYYYY)_cleaned.xlsx」，同名檔會被覆蓋")
+        sv = ctk.CTkFrame(body, fg_color="transparent")
+        sv.grid(row=10, column=1, sticky="w", pady=(6, 0))
+        entry(sv, clean_savedir_var, width=300).pack(side="left")
 
-        tk.Checkbutton(body, text="清理後另存乾淨檔（檔名自動：全球顧客滿意度 (MMMYYYY)_cleaned.xlsx）",
-                       variable=clean_save_var, bg=GREY, fg=INK, font=FONT, activebackground=GREY,
-                       selectcolor=FIELD, highlightthickness=0).grid(row=10, column=1, sticky="w", pady=(8, 0))
-        _lab(11, "另存資料夾：")
-        svf = tk.Frame(body, bg=GREY)
-        svf.grid(row=11, column=1, sticky="we", pady=3)
-        tk.Entry(svf, textvariable=clean_savedir_var, font=FONT, bg=FIELD,
-                 relief="sunken", bd=2, width=34).pack(side="left", fill="x", expand=True)
-
-        def _browse_dir():
+        def _browse():
             d = filedialog.askdirectory(parent=dlg, title="選擇清理檔另存資料夾",
                                         initialdir=clean_savedir_var.get() or app_dir())
             if d:
                 clean_savedir_var.set(os.path.normpath(d))
-
-        cbtn(svf, "瀏覽…", _browse_dir).pack(side="left", padx=(6, 0))
-        tk.Label(body, text="依資料月份自動命名（例：全球顧客滿意度 (APR2026)_cleaned.xlsx）；可改為任意資料夾",
-                 bg=GREY, fg=DKGREY, font=FONT).grid(row=12, column=1, sticky="w")
-        body.columnconfigure(1, weight=1)
-
-        btnrow = tk.Frame(dlg, bg=GREY)
-        btnrow.pack(fill="x", padx=14, pady=(0, 12))
+        button(sv, "瀏覽…", _browse, width=72).pack(side="left", padx=(8, 0))
 
         def _reset():
-            clean_keep_var.set("14 16 17 18 26"); clean_header_var.set("3")
-            clean_qcol_var.set("題號"); clean_sub_var.set(False); clean_pwd_var.set("")
-            clean_save_var.set(True); clean_savedir_var.set(DEFAULT_CLEAN_DIR)
+            for var, value in zip(variables, ("14 16 17 18 26", "3", "題號", False, "", True, DEFAULT_CLEAN_DIR)):
+                var.set(value)
 
         def _cancel():
-            clean_keep_var.set(_snap[0]); clean_header_var.set(_snap[1])
-            clean_qcol_var.set(_snap[2]); clean_sub_var.set(_snap[3]); clean_pwd_var.set(_snap[4])
-            clean_save_var.set(_snap[5]); clean_savedir_var.set(_snap[6])
+            for var, value in zip(variables, snap):
+                var.set(value)
             dlg.destroy()
+
+        def _bad(ent, msg):
+            messagebox.showwarning("設定錯誤", msg, parent=dlg)
+            ent.focus_set(); ent.select_range(0, "end")
 
         def _ok():
             if not clean_keep_var.get().strip():
-                messagebox.showwarning("設定錯誤", "請至少輸入一個要保留的題號。", parent=dlg); return
-            try:
-                if int(clean_header_var.get().strip()) < 1:
-                    raise ValueError
-            except ValueError:
-                messagebox.showwarning("設定錯誤", "「標題所在列」必須是大於 0 的整數。", parent=dlg); return
+                return _bad(e_keep, "請至少輸入一個要保留的題號。")
+            header = clean_header_var.get().strip()
+            if not (header.isdecimal() and int(header) >= 1):
+                return _bad(e_header, "「標題所在列」必須是大於 0 的整數。")
             if not clean_qcol_var.get().strip():
                 clean_qcol_var.set("題號")
-            _sync_clean_state()
+            sync_clean()
             dlg.destroy()
 
-        cbtn(btnrow, "還原預設", _reset).pack(side="left")
-        cbtn(btnrow, "取消", _cancel).pack(side="right")
-        cbtn(btnrow, "確定", _ok).pack(side="right", padx=(0, 6))
-
+        button(btns, "還原預設", _reset, width=92).pack(side="left")
+        button(btns, "取消", _cancel, width=80).pack(side="right")
+        button(btns, "確定", _ok, primary=True, width=80).pack(side="right", padx=(0, 8))
         dlg.protocol("WM_DELETE_WINDOW", _cancel)
-        dlg.update_idletasks()
-        try:
-            x = win.winfo_rootx() + (win.winfo_width() - dlg.winfo_width()) // 2
-            y = win.winfo_rooty() + 80
-            dlg.geometry(f"+{max(x, 0)}+{max(y, 0)}")
-        except Exception:
-            pass
-        dlg.grab_set()
-        e_keep.focus_set()
-        dlg.wait_window()
-
-    # ---- 群組①：選取資料檔(凹陷清單) ----
-    g1 = tk.LabelFrame(win, text=" 選取要匯入的資料檔（DataExport*.xlsx，可多選） ",
-                       bg=GREY, fg=INK, font=FONT, relief="groove", bd=2)
-    g1.pack(side="top", fill="both", expand=True, padx=10, pady=(0, 4))
-    lbf = tk.Frame(g1, bg=GREY); lbf.pack(fill="both", expand=True, padx=8, pady=(8, 4))
-    sb = tk.Scrollbar(lbf)
-    listbox = tk.Listbox(lbf, height=6, bg=FIELD, fg=INK, font=FONT, relief="sunken", bd=2,
-                         selectmode="extended", activestyle="none", highlightthickness=0,
-                         yscrollcommand=sb.set)
-    sb.configure(command=listbox.yview)
-    listbox.pack(side="left", fill="both", expand=True)
-    sb.pack(side="right", fill="y")
-    br = tk.Frame(g1, bg=GREY); br.pack(fill="x", padx=8, pady=(0, 8))
-    summary_var = tk.StringVar(value="尚未選取任何檔案")
-    tk.Label(br, textvariable=summary_var, bg=GREY, fg=DKGREY, font=FONT).pack(side="left")
-    add_btn = cbtn(br, "新增檔案…", lambda: do_add())
-    add_btn.pack(side="right", padx=(4, 0))
-    remove_btn = cbtn(br, "移除選取", lambda: do_remove())
-    remove_btn.pack(side="right", padx=(4, 0))
-    clear_btn = cbtn(br, "清空", lambda: do_clear())
-    clear_btn.pack(side="right", padx=(4, 0))
+        show_dialog(dlg, e_keep)
 
     # ---------------- 清單與檔案操作 ----------------
     def refresh_list():
-        listbox.delete(0, "end")
-        good = []
+        for w in file_box.winfo_children():
+            w.destroy()
+        good, total = [], 0
         for p in state["files"]:
             try:
                 it = file_info(p)
             except OSError:
                 continue
-            good.append(it["path"])
-            listbox.insert("end", f"  {it['name']}    ({_fmt_size(it['size'])})")
+            good.append(it["path"]); total += it["size"]
+            tk.Frame(file_box, height=1, bg=LINE).pack(fill="x")
+            row = ctk.CTkFrame(file_box, fg_color="transparent")
+            row.pack(fill="x", pady=2)
+            ctk.CTkLabel(row, text="", image=icons["file"]).pack(side="left", padx=(4, 10), pady=4)
+            rm = ctk.CTkButton(row, text="✕", width=28, height=28, corner_radius=4, font=f_small,
+                               fg_color="transparent", hover_color="#F0F0F0", text_color=MUTED,
+                               command=lambda path=it["path"]: do_remove(path),
+                               state="disabled" if state["running"] else "normal")
+            rm.pack(side="right")
+            label(row, _fmt_size(it["size"]), f_small, MUTED).pack(side="right", padx=8)
+            label(row, shorten(it["name"], 60)).pack(side="left")
         state["files"] = good
         if good:
-            total = sum(os.stat(p).st_size for p in good)
-            summary_var.set(f"已選 {len(good)} 個檔案，合計 {_fmt_size(total)}")
+            file_box.pack(fill="x", padx=16, pady=(0, 10))
         else:
-            summary_var.set("尚未選取任何檔案 — 請按「新增檔案」")
+            file_box.pack_forget()                  # 沒有檔案時不留空白
+        files_desc.configure(text=f"已選 {len(good)} 個檔案，合計 {_fmt_size(total)}" if good
+                             else "請新增要匯入的 DataExport*.xlsx，可一次選取多個")
 
     def do_add():
         paths = filedialog.askopenfilenames(
             title="選擇要匯入的原始資料檔(可多選)",
             filetypes=[("Excel 活頁簿", "*.xlsx *.xls"), ("所有檔案", "*.*")])
-        if not paths:
-            return
-        cur = set(state["files"])
-        for p in paths:
+        for p in paths or ():
             ap = os.path.abspath(p)
-            if ap not in cur:
-                state["files"].append(ap); cur.add(ap)
-        refresh_list()
+            if ap not in state["files"]:
+                state["files"].append(ap)
+        if paths:
+            refresh_list()
 
-    def do_remove():
-        sel = set(listbox.curselection())
-        if not sel:
-            messagebox.showwarning("移除", "請先在清單中選取要移除的檔案。")
-            return
-        state["files"] = [p for i, p in enumerate(state["files"]) if i not in sel]
+    def do_remove(path):
+        state["files"] = [p for p in state["files"] if p != path]
         refresh_list()
 
     def do_clear():
@@ -1020,159 +1086,126 @@ def launch():
             title="選擇匯出路徑與檔名", defaultextension=".xlsx",
             initialfile=os.path.basename(out_var.get()),
             initialdir=os.path.dirname(out_var.get()) or app_dir(),
-            filetypes=[("Excel 活頁簿", "*.xlsx")])
+            filetypes=[("Excel 活頁簿", "*.xlsx")],
+            confirmoverwrite=MODES[mode_seg.get()] == "FULL")     # 僅更新資料時本來就要選既有檔案
         if f:
-            out_var.set(f)
+            out_var.set(os.path.normpath(f))
 
-    # ---------------- 進度 / 狀態 ----------------
+    # ---------------- 進度 / 記錄 ----------------
     MILES = [("共偵測到", 12, "讀取輸入檔中"), ("個輸入檔", 12, "讀取輸入檔中"),
              ("合併後", 38, "合併各期間資料中"), ("滿意度明細", 58, "寫入明細資料中"),
              ("首次建檔", 66, "建立全部分析頁籤中"), ("重建模式", 66, "重建分析頁籤中"),
              ("更新模式", 66, "增量更新與刷新清單中"), ("新增明細", 80, "增量更新明細中"),
              ("已儲存", 97, "已完成產製檔案")]
 
-    def _refresh_status():
-        if prog["run"]:
-            dots = "." * (1 + (int(prog["shim"] / 8) % 3))
-            status_var.set(f"{prog['stage']}{dots}　{int(round(prog['cur']))}%")
+    def tick():
+        if state["running"]:
+            prog["cur"] = min(99.0, prog["cur"] + (prog["tgt"] - prog["cur"]) * 0.14)
+            bar.set(prog["cur"] / 100)
+            status.configure(text=f"{prog['stage']}… {int(prog['cur'])}%")
+        win.after(80, tick)
 
-    def _prog_ease():
-        if prog["run"]:
-            prog["cur"] += (prog["tgt"] - prog["cur"]) * 0.14
-            if prog["cur"] > 99.4:
-                prog["cur"] = 99.4
-            prog["shim"] += 4
-            draw_progress(prog["cur"], True)
-            _refresh_status()
-        win.after(60, _prog_ease)
+    def creep():
+        """引擎在兩個里程碑之間沒有回報時，讓進度緩慢前進，避免看起來像當機。"""
+        if state["running"]:
+            prog["tgt"] = min(prog["tgt"] + (1.0 if prog["tgt"] < 80 else 0.5), 96)
+        win.after(850, creep)
 
-    def _prog_creep():
-        if prog["run"]:
-            step = 1.0 if prog["tgt"] < 80 else 0.5
-            prog["tgt"] = min(prog["tgt"] + step, 96)
-        win.after(850, _prog_creep)
-
-    def prog_start():
-        prog.update(cur=0.0, tgt=8.0, run=True, shown=True, shim=0, stage="準備中", label=None)
-        status_var.set("準備中…")
-        draw_progress(0.0, True)
-
-    def prog_target(v):
-        prog["tgt"] = max(prog["tgt"], float(v))
-
-    def prog_done(ok=True):
-        prog["run"] = False
-        if ok:
-            prog["cur"] = prog["tgt"] = 100.0
-            draw_progress(100.0, True)
-            status_var.set("✓ 匯出完成")
-        else:
-            status_var.set("✗ 發生錯誤，請查看處理記錄")
-
-    def log_write(s):
-        log_q.put(("log", s))
-        for kw, v, st in MILES:
-            if kw in s:
-                log_q.put(("pct", v))
-                log_q.put(("stage", st)); break
+    def log_write(s):                               # 由背景執行緒呼叫，只放入佇列
+        log_q.put(s)
 
     def poll_log():
         try:
             while True:
-                item = log_q.get_nowait()
-                if item[0] == "log":
-                    log.configure(state="normal")
-                    log.insert("end", item[1])
-                    log.see("end")
-                    log.configure(state="disabled")
-                elif item[0] == "pct":
-                    prog_target(item[1])
-                elif item[0] == "stage":
-                    prog["stage"] = item[1]; _refresh_status()
+                s = log_q.get_nowait()
+                log.configure(state="normal")
+                log.insert("end", s)
+                log.see("end")
+                log.configure(state="disabled")
+                for kw, pct, stage in MILES:
+                    if kw in s:
+                        prog["tgt"] = max(prog["tgt"], float(pct)); prog["stage"] = stage
+                        break
         except queue.Empty:
             pass
         win.after(80, poll_log)
 
-    def set_inputs_enabled(en):
-        st = "normal" if en else "disabled"
-        for wdg in (add_btn, remove_btn, clear_btn, choose_btn, out_entry, radio_full, radio_data, target_btn, *clean_radios):
-            try:
-                wdg.configure(state=st)
-            except Exception:
-                pass
-        # 清理設定鈕：解鎖時依「是否勾選清理」決定可用與否
-        if en:
-            _sync_clean_state()
-        else:
-            try:
-                clean_set_btn.configure(state="disabled")
-            except Exception:
-                pass
+    # ---------------- 執行 ----------------
+    def set_running(running):
+        state["running"] = running
+        for w in (add_btn, clear_btn, choose_btn, mode_seg, target_btn, clean_seg, clean_btn, run_btn):
+            w.configure(state="disabled" if running else "normal")
+        run_btn.configure(text="產生中…" if running else "開始產生")
+        refresh_list()                              # 同步各檔案的移除鈕
 
-    def worker(input_files, out_file, mode, clean, clean_opts, targets):
-        ok = True
-        err = ""
+    def worker(*args):
+        err = None
         try:
-            run_build(input_files, out_file, mode, clean, clean_opts, log_write, targets)
+            files, out_file, mode, clean, clean_opts, targets = args
+            run_build(files, out_file, mode, clean, clean_opts, log_write, targets)
         except Exception as e:  # noqa
-            ok = False
-            err = str(e)
-            log_write(f"\n[錯誤] {e}\n")
-        win.after(0, lambda: finish(ok, out_file, err))
+            err = str(e) or e.__class__.__name__
+            log_write(f"\n[錯誤] {err}\n")
+        result.put((args[1], err))
 
-    def finish(ok, out_file, err):
-        prog_done(ok=ok and os.path.exists(out_file))
-        run_btn.configure(state="normal", text="開始產生")
-        set_inputs_enabled(True)
-        if ok and os.path.exists(out_file):
+    result = queue.Queue()
+
+    def poll_result():
+        try:
+            out_file, err = result.get_nowait()
+        except queue.Empty:
+            win.after(120, poll_result)
+            return
+        win.after(200, lambda: finish(out_file, err))   # 等最後的記錄顯示完
+
+    def finish(out_file, err):
+        set_running(False)
+        ok = err is None and os.path.exists(out_file)
+        warned = "⚠" in log.get("1.0", "end")
+        bar.set(1 if ok else prog["cur"] / 100)
+        bar.configure(progress_color=ACCENT if ok else WARN)
+        status.configure(text=("匯出完成，請查看處理記錄中的提醒（⚠）" if warned else "匯出完成") if ok
+                         else "未完成，請查看處理記錄", text_color=INK if ok else WARN)
+        if warned or not ok:
+            show_log(True)
+        if ok:
             if messagebox.askyesno("完成", f"儀表板已產生：\n{out_file}\n\n要開啟所在資料夾嗎？"):
                 if not open_folder(out_file):
-                    messagebox.showinfo("檔案位置",
-                                        f"無法自動開啟資料夾，請手動前往：\n{os.path.dirname(os.path.abspath(out_file))}")
-        elif ok:
+                    messagebox.showinfo("檔案位置", "無法自動開啟資料夾，請手動前往：\n"
+                                                f"{os.path.dirname(os.path.abspath(out_file))}")
+        elif err is None:
             messagebox.showwarning("完成(請確認)", "程式執行結束，但找不到輸出檔，請檢查記錄訊息。")
         else:
             messagebox.showerror("發生錯誤", f"產生失敗：\n{err}\n\n詳見處理記錄。")
 
     def on_run():
-        files = list(state["files"])
-        out_file = out_var.get().strip()
+        files, out_file, mode = list(state["files"]), out_var.get().strip(), MODES[mode_seg.get()]
         if not files:
             messagebox.showwarning("尚未選取檔案", "請先按「新增檔案」選取要匯入的 DataExport*.xlsx。")
             return
-        if not out_file:
-            messagebox.showwarning("匯出路徑", "請先指定匯出檔路徑。")
-            return
-        if mode_var.get() == "DATA_ONLY" and not os.path.exists(out_file):
-            if not messagebox.askyesno(
-                    "提示",
-                    "DATA_ONLY 模式需「匯出檔已存在」才能只更新資料。\n"
-                    "目前該檔不存在，將自動改用 FULL(首次建立全部頁籤)。是否繼續？"):
+        if mode == "DATA_ONLY" and not os.path.exists(out_file):
+            if not messagebox.askyesno("提示", "「僅更新資料與標題」需要已存在的匯出檔。\n"
+                                             "目前該檔不存在，將自動改為建立全部頁籤。是否繼續？"):
                 return
-        elif mode_var.get() == "DATA_ONLY" and state["targets"]:
-            if not messagebox.askyesno(
-                    "提示",
-                    "「僅更新資料」模式會保留匯出檔內原有的目標值，您自訂的目標值不會套用。\n"
-                    "如需套用，請改選「重建所有頁籤 (FULL)」。\n\n仍要繼續嗎？"):
+        elif mode == "DATA_ONLY" and state["targets"]:
+            if not messagebox.askyesno("提示", "「僅更新資料與標題」會保留匯出檔內原有的目標值，您自訂的目標值不會套用。\n"
+                                             "如需套用，請改選「重建所有頁籤」。\n\n仍要繼續嗎？"):
                 return
         log.configure(state="normal"); log.delete("1.0", "end"); log.configure(state="disabled")
-        run_btn.configure(state="disabled", text="產生中…")
-        set_inputs_enabled(False)
-        prog_start()
-        _opts = {"keep": clean_keep_var.get(), "header": clean_header_var.get(),
-                 "qcol": clean_qcol_var.get(), "subitems": bool(clean_sub_var.get()),
-                 "password": clean_pwd_var.get(),
-                 "save": bool(clean_save_var.get()), "savedir": clean_savedir_var.get()}
-        threading.Thread(target=worker,
-                         args=(files, out_file, mode_var.get(), clean_mode_var.get(), _opts, state["targets"]),
+        prog.update(cur=0.0, tgt=8.0, stage="準備中")
+        bar.configure(progress_color=ACCENT)
+        status.configure(text_color=INK)
+        set_running(True)
+        opts = {"keep": clean_keep_var.get(), "header": clean_header_var.get(), "qcol": clean_qcol_var.get(),
+                "subitems": clean_sub_var.get(), "password": clean_pwd_var.get(),
+                "save": clean_save_var.get(), "savedir": clean_savedir_var.get()}
+        threading.Thread(target=worker, args=(files, out_file, mode, CLEANS[clean_seg.get()], opts, state["targets"]),
                          daemon=True).start()
+        poll_result()
 
-    refresh_list()
-    _sync_clean_state()
-    poll_log()
-    _prog_ease()
-    _prog_creep()
-    win.after(120, lambda: draw_progress(0.0, True))
+    out_var.trace_add("write", sync_out)
+    sync_out(); sync_mode(); sync_target(); sync_clean(); refresh_list()
+    poll_log(); tick(); creep()
     win.mainloop()
 
 

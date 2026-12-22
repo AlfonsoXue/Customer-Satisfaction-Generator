@@ -9,10 +9,12 @@
 # ============================================================
 from PyInstaller.utils.hooks import collect_all
 
-# openpyxl 需要其資料檔，整包收集；build_dashboard 為引擎(同資料夾)
-datas, binaries, hiddenimports = [], [], ['build_dashboard']
-_d, _b, _h = collect_all('openpyxl')
-datas += _d; binaries += _b; hiddenimports += _h
+# openpyxl、customtkinter(介面主題檔) 需要其資料檔，整包收集；build_dashboard 為引擎(同資料夾)；
+# PIL._tkinter_finder 為介面顯示圖片所需，PyInstaller 不會自動偵測
+datas, binaries, hiddenimports = [], [], ['build_dashboard', 'PIL._tkinter_finder']
+for _pkg in ('openpyxl', 'customtkinter'):
+    _d, _b, _h = collect_all(_pkg)
+    datas += _d; binaries += _b; hiddenimports += _h
 
 a = Analysis(
     ['EVA_儀表板GUI.py'],
