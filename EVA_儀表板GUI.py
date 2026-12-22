@@ -17,7 +17,9 @@ import sys
 
 APP_TITLE = "旅客滿意度互動儀表板產生器"
 APP_SUBTITLE = "EVA AIR  Passenger Satisfaction Interactive Dashboard Builder"
-APP_VER = "v3.0.1"
+APP_VER = "v3.1"
+APP_DATE = "2026-12-22"       # 最後更新日；發布新版時與 APP_VER 一併更新
+APP_DEPT = "運航管理部客運運務課"
 
 # EVA 品牌色
 EVA_GREEN = "#009639"   # PANTONE 355C 長榮綠(主體色；C100 M0 Y100 K0)
@@ -658,7 +660,7 @@ def launch():
 
     # 視窗高度依螢幕(含縮放比例)調整；內容放不下時中間區域可捲動
     scale = ctk.ScalingTracker.get_window_scaling(win)
-    win_h = int(min(740, max(520, win.winfo_screenheight() / scale - 90)))
+    win_h = int(min(760, max(520, win.winfo_screenheight() / scale - 90)))
     win.geometry(f"860x{win_h}")
     win.minsize(760, 520)
 
@@ -780,11 +782,18 @@ def launch():
     titles = ctk.CTkFrame(head, fg_color="transparent")
     titles.pack(side="left")
     label(titles, APP_TITLE, f_title, height=30).pack(anchor="w")
-    label(titles, f"版本 {APP_VER}　長榮航空 運航管理部 客運運務課", f_small, MUTED, height=18).pack(anchor="w")
+    label(titles, APP_SUBTITLE, f_small, MUTED, height=18).pack(anchor="w")
     ctk.CTkLabel(head, text="", image=image(EVA_LOGO_HDR_B64, 36)).pack(side="right")
 
+    # 頁尾：左側「關於本程式」、右下角版本資訊
+    foot = ctk.CTkFrame(win, fg_color="transparent")
+    foot.pack(side="bottom", fill="x", padx=28, pady=(0, 8))
+    ctk.CTkButton(foot, text="關於本程式", command=lambda: open_about(), font=f_small, height=22, width=0,
+                  corner_radius=4, fg_color="transparent", hover_color="#E6E6E6", text_color=ACCENT).pack(side="left")
+    label(foot, f"版本 {APP_VER}　{APP_DEPT}　最後更新 {APP_DATE}", f_small, MUTED, height=22).pack(side="right")
+
     run_card = ctk.CTkFrame(win, fg_color=CARD, border_color=LINE, border_width=1, corner_radius=8)
-    run_card.pack(side="bottom", fill="x", padx=28, pady=(6, 18))
+    run_card.pack(side="bottom", fill="x", padx=28, pady=(6, 6))
     content = ctk.CTkScrollableFrame(win, fg_color="transparent", corner_radius=0)
     content.pack(side="top", fill="both", expand=True, padx=(28, 8))
 
@@ -880,6 +889,22 @@ def launch():
         if clean_pwd_var.get().strip():
             text += "；已設檔案密碼"
         clean_desc.configure(text=text)
+
+    # ---------------- 關於本程式 ----------------
+    def open_about():
+        dlg, body, btns = dialog("關於本程式")
+        ctk.CTkLabel(body, text="", image=image(EVA_LOGO_HDR_B64, 36)).pack(anchor="w", pady=(0, 12))
+        label(body, APP_TITLE, f_bold).pack(anchor="w")
+        label(body, APP_SUBTITLE, f_small, MUTED, height=18).pack(anchor="w")
+        label(body, f"版本 {APP_VER}　最後更新 {APP_DATE}\n長榮航空 {APP_DEPT}", f_small, MUTED)\
+            .pack(anchor="w", pady=(4, 0))
+        tk.Frame(body, height=1, bg=LINE).pack(fill="x", pady=14)
+        label(body, "僅獻給在PMS奮鬥的每一位\n希望這個小工具能夠節省到大家的時間").pack(anchor="w")
+        label(body, "此程式已開源，後續系統維護及更新請洽E09330").pack(anchor="w", pady=(10, 0))
+        close = button(btns, "關閉", dlg.destroy, primary=True, width=80)
+        close.pack(side="right")
+        dlg.bind("<Escape>", lambda _e: dlg.destroy())
+        show_dialog(dlg, close)
 
     # ---------------- 目標值設定 ----------------
     def open_target_settings():
