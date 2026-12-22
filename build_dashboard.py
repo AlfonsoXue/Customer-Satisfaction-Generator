@@ -17,13 +17,65 @@ EVA Air Passenger Satisfaction Interactive Analysis Dashboard Generator
      儀表板提供「搭機年度」「搭機月份」下拉選單，可隨時回切到單一月別檢視。
   進階：亦可手動指定單一檔 → python build_dashboard.py 輸入檔.xlsx [輸出檔.xlsx]
 """
-import sys, os, glob, re, pandas as pd
+import sys, os, glob, re, json, pandas as pd
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.formatting.rule import CellIsRule, ColorScaleRule, DataBarRule, FormulaRule
 from openpyxl.workbook.defined_name import DefinedName
+
+# ============================ 目標值設定 ============================
+# 年度趨勢／目標達成用：服務項目(2026 起新增合併項目) -> 對應之原始構面(可一或多)
+#   機場臨櫃報到+登機服務 = 報到櫃檯服務 + 登機服務
+#   貴賓室服務            = 貴賓室人員服務 + 貴賓室環境
+YEAR_ITEMS = [
+    ("機場報到櫃台",          ["報到櫃檯服務"]),
+    ("登機服務",              ["登機服務"]),
+    ("貴賓室人員服務",        ["貴賓室人員服務"]),
+    ("貴賓室環境",            ["貴賓室環境"]),
+    ("客艙清潔",              ["客艙清潔"]),
+    ("機場臨櫃報到+登機服務",  ["報到櫃檯服務", "登機服務"]),
+    ("貴賓室服務",            ["貴賓室人員服務", "貴賓室環境"]),
+]
+YEAR_ROWS = ["2024", "2025", "2026"]
+# 各年度各項目「預設目標值」，順序同 YEAR_ITEMS (None=該年度尚未適用，例如合併項目自2026起)。
+# 免改程式即可調整：GUI「目標值設定…」，或環境變數 EVA_TARGETS(見 resolve_targets)。
+DEFAULT_YEAR_TARGETS = {
+    "2024": [4.37, 4.37, 4.37, 4.37, 4.37, None, None],
+    "2025": [4.37, 4.37, 4.37, 4.37, 4.37, None, None],
+    "2026": [4.49, 4.49, 4.29, 4.29, 4.41, 4.49, 4.29],
+}
+
+
+def parse_target(value):
+    """將單一目標值轉為 float；空白/None 表示不設目標，回傳 None。須為 1~5 之數字，否則丟 ValueError。"""
+    text = "" if value is None else str(value).strip()
+    if not text:
+        return None
+    num = float(text)
+    if not 1 <= num <= 5:                  # nan 亦會在此擋下
+        raise ValueError(f"目標值須介於 1 與 5 之間：{text}")
+    return num
+
+
+def resolve_targets(raw=None):
+    """回傳各年度目標值。raw 為 JSON 字串(EVA_TARGETS)，例：{"2026": [4.49, 4.49, 4.29, 4.29, 4.41, 4.49, 4.29]}；
+    順序同 YEAR_ITEMS，null=不設目標；未列出的年度沿用預設。格式錯誤時丟 ValueError，不會默默改用預設。"""
+    targets = {y: list(v) for y, v in DEFAULT_YEAR_TARGETS.items()}
+    if not raw:
+        return targets
+    try:
+        custom = json.loads(raw)
+        for year, vals in custom.items():
+            if year not in targets:
+                raise ValueError(f"不支援的年度 {year}（可用：{'、'.join(YEAR_ROWS)}）")
+            if not isinstance(vals, list) or len(vals) != len(YEAR_ITEMS):
+                raise ValueError(f"{year} 年須有 {len(YEAR_ITEMS)} 個目標值")
+            targets[year] = [parse_target(v) for v in vals]
+    except (ValueError, AttributeError) as e:
+        raise ValueError(f"目標值設定(EVA_TARGETS)格式不正確：{e}")
+    return targets
 
 
 def main():
@@ -66,8 +118,8 @@ def main():
     # 當「成品檔已存在」且未加 --rebuild 時，重跑本程式的行為由 UPDATE_MODE 決定：
     #   "DATA_ONLY" → 僅刷新『滿意度明細』『原因明細』兩張明細，並同步更新『清單』類別欄與
     #                 各分頁下拉選單範圍；其餘分析頁之人工維護(備註、目標值編修等)一律保留。
-    #   "FULL"      → 以最新資料【重建所有頁籤】(等同全新建檔)；目標值等取程式內建設定，
-    #                 不保留 Excel 內對分析頁的人工編輯。日後若需改目標值，請改本程式設定。
+    #   "FULL"      → 以最新資料【重建所有頁籤】(等同全新建檔)；目標值取 EVA_TARGETS 或程式預設，
+    #                 不保留 Excel 內對分析頁的人工編輯。
     # 亦可用環境變數覆蓋(免改程式)：EVA_UPDATE_MODE=DATA_ONLY 或 FULL。
     UPDATE_MODE = "FULL"
     UPDATE_MODE = (os.environ.get("EVA_UPDATE_MODE") or UPDATE_MODE).strip().upper().replace(" ", "_")
@@ -541,36 +593,9 @@ def main():
                     18: "登機服務", 26: "客艙清潔"}
     DIM_ORDER = ["報到櫃檯服務", "貴賓室人員服務", "貴賓室環境", "登機服務", "客艙清潔"]
 
-    # 年度趨勢／目標達成用：服務項目(2026 起新增合併項目) -> 對應之原始構面(可一或多)
-    #   機場臨櫃報到+登機服務 = 報到櫃檯服務 + 登機服務
-    #   貴賓室服務            = 貴賓室人員服務 + 貴賓室環境
-    YEAR_ITEMS = [
-        ("機場報到櫃台",          ["報到櫃檯服務"]),
-        ("登機服務",              ["登機服務"]),
-        ("貴賓室人員服務",        ["貴賓室人員服務"]),
-        ("貴賓室環境",            ["貴賓室環境"]),
-        ("客艙清潔",              ["客艙清潔"]),
-        ("機場臨櫃報到+登機服務",  ["報到櫃檯服務", "登機服務"]),
-        ("貴賓室服務",            ["貴賓室人員服務", "貴賓室環境"]),
-    ]
-    YEAR_ROWS = ["2024", "2025", "2026"]
-    # 各年度各項目「目標值」(成品中可自行編修；None=該年度尚未適用，例如合併項目自2026起)
-    YEAR_TARGETS = {
-        "2024": [4.37, 4.37, 4.37, 4.37, 4.37, None, None],
-        "2025": [4.37, 4.37, 4.37, 4.37, 4.37, None, None],
-        "2026": [4.49, 4.49, 4.25, 4.25, 4.41, 4.49, 4.25],
-    }
+    # 各年度各項目目標值：預設見檔案開頭 DEFAULT_YEAR_TARGETS，可由 GUI/EVA_TARGETS 覆蓋；成品中亦可再編修
+    YEAR_TARGETS = resolve_targets(os.environ.get("EVA_TARGETS"))
     MIN_N = 5   # 回覆人數 <= MIN_N 不列計滿意度平均(但回覆人數仍顯示)
-
-    # 各構面/合併項目之「當年度目標值」(供所有頁籤分數依目標雙向著色)。取自 YEAR_TARGETS 最新年度。
-    _TGT_YEAR = YEAR_ROWS[-1]                       # "2026"
-    TARGET_NOW = {}
-    for (_nm, _cs), _tg in zip(YEAR_ITEMS, YEAR_TARGETS.get(_TGT_YEAR, [])):
-        if _tg is None:
-            continue
-        TARGET_NOW[_cs[0] if len(_cs) == 1 else _nm] = _tg
-    # 結果：報到櫃檯服務/登機服務=4.49、貴賓室人員服務/貴賓室環境=4.25、客艙清潔=4.41、
-    #       機場臨櫃報到+登機服務=4.49、貴賓室服務=4.25
 
     # ---- 「年度目標達成」頁版面列位(提前計算，供所有頁籤引用第三點『目標值』儲存格著色) ----
     #   各頁分數儲存格之漸層著色一律參照此頁第三點「目標值」之當年度該列，改一處、全簿色彩連動。
@@ -597,8 +622,8 @@ def main():
         "東南亞":        ["BKK", "CNX", "HAN", "SGN", "DAD", "SIN", "KUL", "MNL",
                          "CEB", "CRK", "CGK", "DPS", "KTI"],                       # 含柬埔寨金邊(KTI)
         "歐洲/澳洲":     ["AMS", "CDG", "LHR", "MUC", "MXP", "VIE", "BNE"],         # 歐洲+澳洲(布里斯本)
-        "北美":          ["LAX", "SFO", "SEA", "YVR", "ORD", "IAH", "JFK", "DFW", "YYZ"],
-        "中國/香港/澳門": ["CAN", "PEK", "PVG", "SHA", "SZX", "XMN", "HGH", "TFU",   # 中國大陸
+        "北美":          ["LAX", "SFO", "SEA", "YVR", "ORD", "IAH", "JFK", "DFW", "IAD", "YYZ"],
+        "中國/香港/澳門": ["CAN", "PEK", "PVG", "SHA", "SZX", "XMN", "HGH", "TFU", "CTU",   # 中國大陸
                          "HKG", "MFM"],                                            # 香港、澳門
     }
     CITY_TO_REGION = {c: reg for reg, cs in _REGION_CITIES.items() for c in cs}
@@ -877,6 +902,12 @@ def main():
     if _DATA_ONLY:
         from openpyxl import load_workbook
         wb = load_workbook(OUTPUT_FILE)
+        # 舊版成品含「分析圖表」頁籤，現已不再提供 → 一併移除
+        if "分析圖表" in wb.sheetnames:
+            _act = wb.active.title
+            del wb["分析圖表"]
+            wb.active = wb.sheetnames.index(_act if _act in wb.sheetnames else "互動查詢")
+            print("　已移除舊版「分析圖表」頁籤。")
 
         # ---- 增量更新：以現有明細為準，只把「新問卷編號」的資料往下新增；重複者忽略 ----
         def _read_detail_df(sheet, columns):
@@ -978,7 +1009,7 @@ def main():
     # 全新建立模式(首次建檔 / UPDATE_MODE=FULL 重建 / --rebuild)
     if os.path.exists(OUTPUT_FILE):
         print(f"【重建模式：{'--rebuild' if _REBUILD else 'FULL'}】成品已存在，將以最新資料重建所有頁籤"
-              f"(目標值等取程式內建設定，不保留 Excel 內人工編輯)。")
+              f"(目標值取本次設定，不保留 Excel 內人工編輯)。")
     else:
         print(f"【首次建檔】將建立全部頁籤。")
     wb = Workbook()
@@ -1365,10 +1396,10 @@ def main():
     # 平均分數 F7：依「所選構面(D6)」取目標欄、「所選年度(D7)」取目標列，動態指向「年度目標達成」
     # 第三點對應目標儲存格(以 INDIRECT 組參照)；年度選「全部」或查無→回退當年度目標。
     # 所有輔助格放在獨立隱藏頁「目標參照」，避免覆蓋「清單」頁的下拉來源(城市/班機等)。
-    _tgt_items = list(TARGET_NOW.items())
-    for _i, (_nm, _tg) in enumerate(_tgt_items):
+    _tgt_items = list(ITEM_TGT_COL.items())
+    for _i, (_nm, _tgcol) in enumerate(_tgt_items):
         wsT[f"A{2 + _i}"] = _nm                              # 構面/合併名稱
-        wsT[f"B{2 + _i}"] = ITEM_TGT_COL.get(_nm, "")        # 第三點欄字母
+        wsT[f"B{2 + _i}"] = _tgcol        # 第三點欄字母
     _ALAN_TBL = f"{TGT}!$A$2:$B${1 + len(_tgt_items)}"
     for _k, _yr in enumerate(YEAR_ROWS):
         wsT[f"D{2 + _k}"] = _yr                              # 年度
@@ -1376,7 +1407,8 @@ def main():
     _YR_TBL = f"{TGT}!$D$2:$E${1 + len(YEAR_ROWS)}"
     wsT["A12"] = f'=IFERROR(VLOOKUP({DASH}!$D$6,{_ALAN_TBL},2,FALSE),"")'                  # 構面→目標欄字母
     wsT["B12"] = f'=IFERROR(VLOOKUP({DASH}!$D$7,{_YR_TBL},2,FALSE),{_Y_TG_CUR_ROW})'       # 年度→目標列(全部/查無→當年度)
-    wsT["C12"] = '=IF($A$12="","",INDIRECT("\'' + YSHEET + '\'!"&$A$12&$B$12))'             # 動態目標值
+    _ind12 = f"INDIRECT(\"'{YSHEET}'!\"&$A$12&$B$12)"
+    wsT["C12"] = f'=IF($A$12="","",IF({_ind12}="","",{_ind12}))'      # 動態目標值(目標留空→空白，避免被當成 0)
     add_target_gradient(ws, "F7", "$F$7", f"{TGT}!$C$12", target_is_cell=True)
 
     # ---- 問卷項目總覽/交叉分析/城市排行：著色目標亦隨『各頁自己的年度篩選』動態切換(同 F7 機制) ----
@@ -1393,7 +1425,8 @@ def main():
         _m = {}
         for _kk, _dim in enumerate(DIM_ORDER):                # 5 構面 → H..L 欄
             _hc = get_column_letter(8 + _kk)                  # H=8
-            wsT[f"{_hc}{_hrow}"] = f'=INDIRECT("\'{YSHEET}\'!{ITEM_TGT_COL[_dim]}"&{_rowref})'
+            _ind = f"INDIRECT(\"'{YSHEET}'!{ITEM_TGT_COL[_dim]}\"&{_rowref})"
+            wsT[f"{_hc}{_hrow}"] = f'=IF({_ind}="","",{_ind})'
             _m[_dim] = f"{TGT}!${_hc}${_hrow}"
         SHEET_TGT[_sn] = _m
 
@@ -1932,7 +1965,7 @@ def main():
     codes = [
         ("艙等", "商務艙(C)、豪華經濟艙(K)、經濟艙(Y)"),
         ("區域(依起飛城市)", "東北亞=日韓各站；東南亞=泰越星馬菲印柬等站；歐洲/澳洲=AMS/CDG/LHR/MUC/MXP/VIE/BNE；"
-                           "北美=LAX/SFO/SEA/YVR/ORD/IAH/JFK/DFW/YYZ；台灣=TPE/TSA/KHH；中國/香港/澳門=CAN/PEK/PVG/SHA/SZX/XMN/HGH/TFU/HKG/MFM"),
+                           "北美=LAX/SFO/SEA/YVR/ORD/IAH/JFK/DFW/IAD/YYZ；台灣=TPE/TSA/KHH；中國/香港/澳門=CAN/PEK/PVG/SHA/SZX/XMN/HGH/TFU/CTU/HKG/MFM"),
         ("會員卡別", "CD / CE / CG / GC 為會員卡別代碼；NIL 為非會員或未提供 (實際對應請依公司定義)"),
         ("機型", "321(A321)、333(A330-300)、77A/77B/77M(B777系列)、781/78N/78P(B787系列)"),
         ("填答來源", "EDM(電子報問卷)、Website(官網問卷)"),
@@ -1949,167 +1982,6 @@ def main():
         value="製表：本檔由 Python 自動產生，每月更換來源檔即可重跑。如需新增維度或指標歡迎再提出。").font = F(8.5, False, GREY)
     ws0.merge_cells(f"B{r+1}:D{r+1}")
 
-    # ============================ 9. 專屬「分析圖表」頁籤(原生 Excel 圖表，集中於單一頁籤，隨篩選連動) ============================
-    from openpyxl.chart import BarChart, DoughnutChart, Reference
-    from openpyxl.chart.label import DataLabelList
-    from openpyxl.chart.series import DataPoint
-
-    _PAL = ["004D33", "00875A", "2E9E72", "B7903B", "5FBE94", "86CF9C", "C9A227"]  # EVA 綠金系
-
-    def _chart_base(ch, title, legend=True, legend_pos="b"):
-        ch.title = title
-        ch.height = 7.5; ch.width = 15
-        if getattr(ch, "x_axis", None) is not None:
-            ch.x_axis.delete = False; ch.x_axis.majorTickMark = "out"
-        if getattr(ch, "y_axis", None) is not None:
-            ch.y_axis.delete = False; ch.y_axis.majorTickMark = "out"
-        if legend and ch.legend is not None:
-            ch.legend.position = legend_pos; ch.legend.overlay = False
-        else:
-            ch.legend = None
-        return ch
-
-    def _series_colors(ch, colors):
-        for i, s in enumerate(ch.series):
-            c = colors[i % len(colors)]
-            s.graphicalProperties.solidFill = c
-            s.graphicalProperties.line.solidFill = c        # 線色(雷達/折線必需)
-            s.graphicalProperties.line.width = 28000          # ~2.2pt
-
-    def _value_labels(ch, num="0.00", pos="outEnd"):
-        dl = DataLabelList(); dl.showVal = True; dl.numFmt = num
-        if pos:
-            dl.dLblPos = pos
-        dl.showLegendKey = False; dl.showCatName = False; dl.showSerName = False
-        dl.showPercent = False; dl.showBubbleSize = False
-        ch.dataLabels = dl
-
-    # 專屬「分析圖表」頁籤：卡片式儀表板(左側 KPI 數字卡 + 分數圓餅 + 各分析圖網格)
-    from openpyxl.chart import PieChart
-    import pandas as _pd
-    wsC = wb.create_sheet("分析圖表")
-    wsC.sheet_view.showGridLines = False
-    try:
-        wsC.sheet_properties.tabColor = "004D33"
-    except Exception:
-        pass
-    for _c, _w in {"A": 7.5, "B": 7.5, "C": 7.5, "D": 2.5}.items():
-        wsC.column_dimensions[_c].width = _w
-    wsC.merge_cells("A1:U1")
-    wsC["A1"] = "旅客滿意度　分析圖表"
-    wsC["A1"].font = Font(name=FN, size=15, bold=True, color="FFFFFF")
-    wsC["A1"].fill = PatternFill("solid", fgColor="004D33")
-    wsC["A1"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
-    wsC.row_dimensions[1].height = 30
-
-    # ── 左側 KPI 數字卡(填寫人數 + 5 個分數等級) ──
-    _scs = _pd.to_numeric(sat["分數"], errors="coerce").dropna().round().astype(int).value_counts().to_dict()
-    _n = {k: int(_scs.get(k, 0)) for k in (5, 4, 3, 2, 1)}
-    _n_resp = int(df1["問卷編號"].nunique())
-    _cside = Side(style="thin", color="BFBFBF")
-    _cardbox = Border(left=_cside, right=_cside, top=_cside, bottom=_cside)
-    _cards = [("填寫人數", _n_resp, "004D33", "E7F2EC"),
-              ("5分 非常滿意", _n[5], "1B7E3F", "EAF6EE"),
-              ("4分 滿意", _n[4], "4CAE6A", "EFF8F1"),
-              ("3分 普通", _n[3], "9C7B2E", "F7F1E4"),
-              ("2分 不滿意", _n[2], "E08E45", "FBEEDF"),
-              ("1分 非常不滿意", _n[1], "D9534F", "FBEAE9")]
-    _r = 3
-    for _lab, _val, _col, _bg in _cards:
-        wsC.merge_cells(start_row=_r, start_column=1, end_row=_r, end_column=3)
-        _lc = wsC.cell(row=_r, column=1, value=_lab)
-        _lc.font = Font(name=FN, size=9, bold=True, color="404040")
-        _lc.fill = PatternFill("solid", fgColor=_bg)
-        _lc.alignment = Alignment(horizontal="center", vertical="center")
-        wsC.merge_cells(start_row=_r + 1, start_column=1, end_row=_r + 1, end_column=3)
-        _nc = wsC.cell(row=_r + 1, column=1, value=_val)
-        _nc.font = Font(name=FN, size=20, bold=True, color=_col)
-        _nc.fill = PatternFill("solid", fgColor="FFFFFF")
-        _nc.alignment = Alignment(horizontal="center", vertical="center")
-        _nc.number_format = "#,##0"
-        for _rr in (_r, _r + 1):
-            for _cc in (1, 2, 3):
-                wsC.cell(row=_rr, column=_cc).border = _cardbox
-        wsC.row_dimensions[_r].height = 16
-        wsC.row_dimensions[_r + 1].height = 30
-        _r += 2
-
-    # ── 分數分布資料表(供圓餅參照；置於右側 V/W 欄，不隱藏以確保圖表能繪製) ──
-    _pie_lab = {5: "5分 非常滿意", 4: "4分 滿意", 3: "3分 普通", 2: "2分 不滿意", 1: "1分 非常不滿意"}
-    _gf = Font(name=FN, size=8, color="A6A6A6")
-    wsC["V2"] = "分數"; wsC["W2"] = "筆數"
-    wsC["V2"].font = _gf; wsC["W2"].font = _gf
-    for _i, _k in enumerate((5, 4, 3, 2, 1)):
-        _vc = wsC.cell(row=3 + _i, column=22, value=_pie_lab[_k]); _vc.font = _gf
-        _wc = wsC.cell(row=3 + _i, column=23, value=_n[_k]); _wc.font = _gf
-    wsC.column_dimensions["V"].width = 14
-    wsC.column_dimensions["W"].width = 7
-
-    # ── 分數分析(圓餅；5分→1分 綠至紅，含筆數標籤) ──
-    cP = PieChart()
-    cP.add_data(Reference(wsC, min_col=23, max_col=23, min_row=2, max_row=7), titles_from_data=True)
-    cP.set_categories(Reference(wsC, min_col=22, max_col=22, min_row=3, max_row=7))
-    _chart_base(cP, "分數分析（評分分布）", legend=True, legend_pos="r")
-    cP.height = 8; cP.width = 11.5
-    for _i, _col in enumerate(["1B7E3F", "4CAE6A", "B7903B", "E08E45", "D9534F"]):
-        _dp = DataPoint(idx=_i); _dp.graphicalProperties.solidFill = _col
-        cP.series[0].data_points.append(_dp)
-    _dlp = DataLabelList(); _dlp.showVal = True; _dlp.showPercent = False; _dlp.numFmt = "#,##0"
-    _dlp.showLegendKey = False; _dlp.showCatName = False; _dlp.showSerName = False
-    cP.dataLabels = _dlp
-    wsC.add_chart(cP, "E3")
-
-    # ── 問卷項目總覽：各構面平均分數(直條) ──
-    c1 = BarChart(); c1.type = "col"; c1.grouping = "clustered"
-    c1.add_data(Reference(ws2, min_col=3, max_col=3, min_row=4, max_row=9), titles_from_data=True)
-    c1.set_categories(Reference(ws2, min_col=2, max_col=2, min_row=5, max_row=9))
-    _chart_base(c1, "各構面平均滿意度分數", legend=False)
-    c1.y_axis.scaling.min = 3.5; c1.y_axis.scaling.max = 5; c1.y_axis.numFmt = "0.00"
-    _series_colors(c1, ["00875A"]); _value_labels(c1, "0.00")
-    wsC.add_chart(c1, "M3")
-
-    # ── 交叉分析：艙等 × 構面(雷達圖；各艙等在 5 構面上的分數輪廓) ──
-    from openpyxl.chart import RadarChart
-    c2 = RadarChart(); c2.type = "marker"
-    c2.add_data(Reference(ws3, min_col=2, max_col=7, min_row=12, max_row=14), titles_from_data=True, from_rows=True)
-    c2.set_categories(Reference(ws3, min_col=3, max_col=7, min_row=11, max_row=11))
-    _chart_base(c2, "艙等 × 服務構面　平均滿意度（雷達圖）", legend=True)
-    c2.y_axis.scaling.min = 3.5; c2.y_axis.scaling.max = 5; c2.y_axis.numFmt = "0.00"
-    c2.width = 16; c2.height = 11; _series_colors(c2, ["004D33", "B7903B", "00875A"])
-    wsC.add_chart(c2, "E20")
-
-    # ── 城市排行：各城市回覆人數(橫條，依城市數調整高度) ──
-    c3 = BarChart(); c3.type = "bar"
-    c3.add_data(Reference(ws4, min_col=4, max_col=4, min_row=4, max_row=last4), titles_from_data=True)
-    c3.set_categories(Reference(ws4, min_col=2, max_col=2, min_row=5, max_row=last4))
-    _chart_base(c3, "各起飛城市　總回覆人數", legend=False)
-    c3.x_axis.scaling.orientation = "maxMin"      # 由上而下
-    c3.height = max(8, min(42, 0.5 * len(cities) + 2)); c3.y_axis.numFmt = "0"
-    _series_colors(c3, ["00875A"]); _value_labels(c3, "0", pos=None)
-    wsC.add_chart(c3, "E83")
-
-    # ── 原因解析：待改善原因 TOP10(橫條) ──
-    c4 = BarChart(); c4.type = "bar"
-    c4.add_data(Reference(ws5, min_col=4, max_col=4, min_row=5, max_row=15), titles_from_data=True)
-    c4.set_categories(Reference(ws5, min_col=3, max_col=3, min_row=6, max_row=15))
-    _chart_base(c4, "待改善原因 TOP 10（提及次數）", legend=False)
-    c4.x_axis.scaling.orientation = "maxMin"; c4.height = 10; c4.width = 18; c4.y_axis.numFmt = "0"
-    _series_colors(c4, ["D9534F"]); _value_labels(c4, "0", pos=None)
-    wsC.add_chart(c4, "E62")
-
-    # ── 年度目標達成：各項目 年度平均(群組直條，2024→2026 由淺至深) ──
-    c5 = BarChart(); c5.type = "col"; c5.grouping = "clustered"
-    c5.add_data(Reference(wsY, min_col=2, max_col=9, min_row=6, max_row=8), titles_from_data=True, from_rows=True)
-    c5.set_categories(Reference(wsY, min_col=3, max_col=9, min_row=5, max_row=5))
-    _chart_base(c5, "各服務項目　年度平均滿意度", legend=True)
-    c5.y_axis.scaling.min = 3.5; c5.y_axis.scaling.max = 5; c5.y_axis.numFmt = "0.00"
-    c5.width = 24; c5.height = 9; _series_colors(c5, ["A7E0C8", "2E9E72", "004D33"])
-    wsC.add_chart(c5, "E42")
-
-    # (分數分布已改為上方「分數分析」圓餅 cP)
-
-
-
     # 分頁順序
     # 移除 openpyxl 預設殘留的空白分頁「Sheet」(若存在且未使用)
     if "Sheet" in wb.sheetnames:
@@ -2117,7 +1989,7 @@ def main():
             del wb["Sheet"]
         except Exception:
             pass
-    order = ["使用說明", "互動查詢", "分析圖表", "年度目標達成", "問卷項目總覽", "交叉分析", "城市排行", "原因解析", "滿意度明細", "原因明細", "清單", "目標參照"]
+    order = ["使用說明", "互動查詢", "年度目標達成", "問卷項目總覽", "交叉分析", "城市排行", "原因解析", "滿意度明細", "原因明細", "清單", "目標參照"]
     wb._sheets.sort(key=lambda s: order.index(s.title) if s.title in order else 99)
 
     wb.active = wb.sheetnames.index("互動查詢")
