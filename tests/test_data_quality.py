@@ -311,3 +311,12 @@ def test_inserted_column_does_not_shift_new_rows(build, monkeypatch, compatible)
     assert "沒有分數" not in build.log
     assert column(out, "滿意度明細", "分數") == [1, 2, 3] and column(out, "滿意度明細", "起飛城市") == ["TPE"] * 3
     assert column(out, "滿意度明細", "我的欄") == [None] * 3
+
+
+def test_delhi_belongs_to_southeast_asia(build, old_engine):
+    """v3.5.2：DEL 歸東南亞；舊報表中歸在「其他」的既有列更新後一併改正。"""
+    build([survey(1, city="DEL", scores={14: 1})], engine=old_engine("59a554c"))
+    out = build([survey(2, city="DEL", scores={14: 1})], mode="DATA_ONLY")
+    for sheet in ("滿意度明細", "原因明細"):
+        assert column(out, sheet, "區域") == ["東南亞"] * 2
+    assert openpyxl.load_workbook(out)["城市排行"]["C5"].value == "東南亞"

@@ -1505,7 +1505,7 @@ def main():
         "東北亞":        ["NRT", "HND", "KIX", "CTS", "FUK", "OKA", "SDJ", "KMQ", "AOJ",
                          "UKB", "MYJ", "ICN", "GMP", "PUS"],                       # 日本+韓國
         "東南亞":        ["BKK", "CNX", "HAN", "SGN", "DAD", "SIN", "KUL", "MNL",
-                         "CEB", "CRK", "CGK", "DPS", "KTI"],                       # 含柬埔寨金邊(KTI)
+                         "CEB", "CRK", "CGK", "DPS", "KTI", "DEL"],                # 含柬埔寨金邊(KTI)、印度德里(DEL)
         "歐洲/澳洲":     ["AMS", "CDG", "LHR", "MUC", "MXP", "VIE", "BNE"],         # 歐洲+澳洲(布里斯本)
         "北美":          ["LAX", "SFO", "SEA", "YVR", "ORD", "IAH", "JFK", "DFW", "IAD", "YYZ"],
         "中國/香港/澳門": ["CAN", "PEK", "PVG", "SHA", "SZX", "XMN", "HGH", "TFU", "CTU",   # 中國大陸
@@ -3087,7 +3087,7 @@ def main():
     r = section(r, "二、各分頁說明", sheets_desc, F(10.5, True, EVA_MID), 10)
     codes = [
         ("艙等", "商務艙(C)、豪華經濟艙(K)、經濟艙(Y)"),
-        ("區域(依起飛城市)", "東北亞=日韓各站；東南亞=泰越星馬菲印柬等站；歐洲/澳洲=AMS/CDG/LHR/MUC/MXP/VIE/BNE；"
+        ("區域(依起飛城市)", "東北亞=日韓各站；東南亞=泰越星馬菲印柬等站(含德里 DEL)；歐洲/澳洲=AMS/CDG/LHR/MUC/MXP/VIE/BNE；"
                            "北美=LAX/SFO/SEA/YVR/ORD/IAH/JFK/DFW/IAD/YYZ；台灣=TPE/TSA/KHH；中國/香港/澳門=CAN/PEK/PVG/SHA/SZX/XMN/HGH/TFU/CTU/HKG/MFM"),
         ("會員卡別", "CD / CG / CE / GC 為會員卡別代碼；NIL 為非會員或未提供 (實際對應請依公司定義)"),
         ("機型", "321(A321)、333(A330-300)、77A/77B/77M(B777系列)、781/78N/78P(B787系列)"),
