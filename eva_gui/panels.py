@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QGr
 
 from . import APP_DATE, APP_DEPT, APP_SUBTITLE, APP_TITLE, APP_VER, dialogs
 from .runner import app_dir
-from .widgets import button, image_label, label, separator
+from .widgets import ImageLabel, button, label, separator
 
 
 @dataclass
@@ -32,7 +32,7 @@ class Panel(QWidget):
 
     def __init__(self, window, title):
         super().__init__(window)
-        self._content = window.content
+        self._content, self._back_to = window.content, window.focusWidget()
         frame = QFrame(self)
         frame.setObjectName("panel")
         outer = QGridLayout(self)
@@ -68,6 +68,8 @@ class Panel(QWidget):
         self.parentWidget().removeEventFilter(self)
         self._content.setEnabled(True)
         self.hide()
+        if self._back_to is not None:                 # 回到開啟面板前的位置，方便鍵盤操作
+            self._back_to.setFocus()
         self.deleteLater()
 
     def eventFilter(self, _watched, event):
@@ -107,7 +109,7 @@ class Panel(QWidget):
 class AboutPanel(Panel):
     def __init__(self, window):
         super().__init__(window, "關於本程式")
-        rows = [image_label("logo.png", 36, window), label(APP_TITLE, "bold"), label(APP_SUBTITLE, "muted"),
+        rows = [ImageLabel("logo.png", 36, window), label(APP_TITLE, "bold"), label(APP_SUBTITLE, "muted"),
                 label(f"版本 {APP_VER}　最後更新 {APP_DATE}\n長榮航空 {APP_DEPT}", "muted"), separator(),
                 label("僅獻給在PMS奮鬥的每一位\n希望這個小工具能夠節省到大家的時間"),
                 label("此程式已開源，後續系統維護及更新請洽E09330"),

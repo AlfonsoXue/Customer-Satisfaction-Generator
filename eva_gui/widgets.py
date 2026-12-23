@@ -3,7 +3,7 @@
 import os
 import time
 
-from PySide6.QtCore import QRectF, QSize, Qt
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout,
                                QWidget)
@@ -76,14 +76,32 @@ def label(text="", role=None, parent=None):
     return lab
 
 
-def image_label(name, height, parent):
-    lab = QLabel(parent)
-    lab.setPixmap(picture(name, height, parent))
-    return lab
+class ImageLabel(QLabel):
+    """顯示 assets 內的圖片；視窗移到縮放比例不同的螢幕時重新產生，保持清晰。"""
+
+    def __init__(self, name, height, parent):
+        super().__init__(parent)
+        self._name, self._height = name, height
+        self.setPixmap(picture(name, height, parent))
+
+    def event(self, event):
+        if event.type() == QEvent.DevicePixelRatioChange:
+            self.setPixmap(picture(self._name, self._height, self))
+        return super().event(event)
+
+
+class Button(QPushButton):
+    """焦點在按鈕上時，按 Enter 與按空白鍵相同。"""
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self.click()
+        else:
+            super().keyPressEvent(event)
 
 
 def button(text, slot, role=None, width=None):
-    b = QPushButton(text)
+    b = Button(text)
     b.setAutoDefault(False)
     if role:
         b.setProperty("role", role)
@@ -156,7 +174,7 @@ class SettingCard(Card):
         row = QHBoxLayout(self)
         row.setContentsMargins(16, 0, 16, 0)
         row.setSpacing(8)
-        row.addWidget(image_label(icon, 20, parent))
+        row.addWidget(ImageLabel(icon, 20, parent))
         texts = QVBoxLayout()
         texts.setContentsMargins(6, 9, 0, 9)
         texts.setSpacing(1)
@@ -180,7 +198,7 @@ class Segments(QFrame):
         row.setSpacing(0)
         self._group, self.buttons = QButtonGroup(self), {}
         for text, value in options.items():
-            b = QPushButton(text)
+            b = Button(text)
             b.setAutoDefault(False)
             b.setProperty("role", "segment")
             b.setCheckable(True)

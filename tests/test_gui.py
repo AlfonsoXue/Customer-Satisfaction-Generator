@@ -11,7 +11,7 @@ import evakit as kit
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt  # noqa: E402
 from PySide6.QtGui import QColor  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QWidget  # noqa: E402
@@ -46,6 +46,7 @@ class Driver:
         monkeypatch.setattr(dialogs, "ask", self._ask)
         win.output = str(folder / "報表.xlsx")
         win.clean.save = False                              # 絕不寫入公司網路資料夾
+        win.run_button.guard = 0                            # 測試會立刻接著按下一個按鈕
 
     def _ask(self, _parent, title, text, default=True):
         self.boxes.append((title, text))
@@ -285,11 +286,14 @@ def test_clean_panel(ui):
     p.qcol.setText("")
     p.password.setText("pw ")
     p.cancel_btn.setFocus()
-    QTest.keyClick(p.cancel_btn, Qt.Key_Return)             # 焦點在「取消」時按 Enter 不可變成確定
+    QTest.keyClick(p.cancel_btn, Qt.Key_Return)             # 焦點在「取消」時按 Enter 是取消，不是確定
     pump()
-    assert ui.win.clean is original
-    if ui.panel():
-        ui.click(p.ok_btn)
+    assert ui.win.clean is original and ui.panel() is None
+    ui.click(ui.win.clean_btn)
+    p = ui.panel()
+    for field, text in ((p.keep, "14 26"), (p.header, "5"), (p.qcol, ""), (p.password, "pw ")):
+        field.setText(text)
+    ui.click(p.ok_btn)
     assert (ui.win.clean.keep, ui.win.clean.header, ui.win.clean.qcol, ui.win.clean.password) == ("14 26", "5", "題號", "pw ")
     assert "保留題號 14 26，標題第 5 列；已設檔案密碼" in ui.texts()
     ui.click(ui.win.clean_btn)
@@ -474,3 +478,137 @@ def test_pause_resume_and_stop_for_real(ui, tmp_path):
     ui.click(ui.win.run_button.stop)
     ui.finish(20)
     assert "已停止" in ui.texts() and out.read_text(encoding="utf-8") == "原本的報表"
+
+
+# ============================ 覆核時找到的問題 ============================
+def test_removing_files_keeps_the_scroll_position(ui, tmp_path):
+    """在同一位置連續按 ✕，依序移除該處的檔案，清單不可跳到最底。"""
+    paths = [tmp_path / f"m{i:02d}.xlsx" for i in range(20)]
+    for p in paths:
+        p.write_text("x")
+    ui.win.resize(760, 570)
+    ui.add(*paths)
+    x = ui.rows()[5].remove_btn
+    at = x.mapTo(ui.win, x.rect().center())
+    for gone in ("m05.xlsx", "m06.xlsx", "m07.xlsx"):
+        QTest.mouseClick(ui.win.childAt(at), Qt.LeftButton)
+        pump()
+        assert gone not in ui.names() and ui.win.scroll.verticalScrollBar().value() == 0
+    assert len(ui.names()) == 17
+
+
+def test_missing_source_files_leave_the_list(ui, fake, files):
+    ui.add(*files)
+    files[0].unlink()
+    ui.start()
+    assert "a.xlsx" in ui.boxes.pop()[1] and ui.names() == ["b.xlsx"] and not fake.calls
+    fake.error, fake.go = "x", False
+    ui.start()
+    files[1].write_text("x" * 5000)                         # 執行期間檔案改變 → 結束後更新大小
+    fake.go = True
+    ui.finish()
+    assert ui.buttons() == ["重新產生"] and "4.9 KB" in ui.texts()
+
+
+def test_double_click_does_not_hit_the_next_button(ui, fake, files):
+    ui.win.run_button.guard = 0.5
+    ui.win.run_button.changed = 0
+    ui.add(files[0])
+    fake.go = False
+    for spot in (0.25, 0.75):                               # 分別落在「暫停」與「停止」的位置
+        r = ui.win.run_button
+        at = r.mapTo(ui.win, QPoint(int(r.width() * spot), r.height() // 2))
+        for _ in range(2):
+            QTest.mouseClick(ui.win.childAt(at), Qt.LeftButton)
+            pump(0.05)
+        assert ui.win.running and ui.win.held is None and ui.win.control.stop_at is None
+        fake.go = True
+        ui.finish()
+        r.changed = 0
+        count = len(fake.calls)
+        for _ in range(2):                                  # 連按「✓ 完成」只歸零，不會再產生一次
+            QTest.mouseClick(ui.win.childAt(at), Qt.LeftButton)
+            pump(0.05)
+        assert ui.buttons() == ["開始產生"] and len(fake.calls) == count
+        r.changed, fake.go = 0, False
+
+
+def test_keyboard_only(ui, fake, files):
+    """Tab 順序與畫面一致；Enter 可按下按鈕；焦點留在合理的位置。"""
+    ui.add(*files)
+    ui.win.activateWindow()
+    ui.win.clear_btn.setFocus()
+    seen = []
+    for _ in range(5):
+        seen.append(ui.win.focusWidget())
+        QTest.keyClick(ui.win.focusWidget(), Qt.Key_Tab)
+    assert seen == [ui.win.clear_btn, ui.win.add_btn, *(r.remove_btn for r in ui.rows()), ui.win.out_btn]
+    ui.win.clean_btn.setFocus()
+    QTest.keyClick(ui.win.clean_btn, Qt.Key_Return)
+    pump()
+    QTest.keyClick(ui.panel(), Qt.Key_Escape)
+    pump()
+    assert ui.win.focusWidget() is ui.win.clean_btn
+    fake.go = False
+    ui.win.run_button.run.setFocus()
+    QTest.keyClick(ui.win.run_button.run, Qt.Key_Return)
+    pump()
+    assert ui.win.running and ui.win.focusWidget() is ui.win.run_button.pause
+    fake.go = True
+    ui.finish()
+    assert ui.win.focusWidget() is ui.win.run_button.run
+
+
+def test_log_keeps_selection_and_position(ui):
+    ui.win.show_log(True)
+    for i in range(100):
+        ui.win.logged.emit(f"第 {i} 行\n")
+    pump()
+    bar = ui.win.log.verticalScrollBar()
+    assert bar.value() == bar.maximum()
+    ui.win.log.selectAll()
+    bar.setValue(3)
+    ui.win.logged.emit("新的一行\n")
+    pump()
+    assert "第 99 行" in ui.win.log.textCursor().selectedText() and bar.value() == 3
+
+
+@pytest.mark.parametrize("area", [(0, 0, 1920, 1040), (0, 0, 960, 492), (0, 0, 910, 464), (1920, 40, 1366, 728)])
+def test_window_always_fits_the_screen(ui, area):
+    """高縮放比例或小螢幕：標題列與執行區都要在螢幕內。"""
+    area = QRect(*area)
+    ui.win.place(area)
+    pump()
+    frame = ui.win.geometry().adjusted(0, 0, 0, 32)          # 加上標題列高度
+    assert area.contains(QRect(ui.win.pos(), frame.size()))
+    r = ui.win.run_button
+    assert ui.win.rect().contains(r.mapTo(ui.win, r.rect().bottomRight()))
+
+
+def test_images_follow_the_screen_scale(ui, monkeypatch):
+    logo = ui.win.findChildren(widgets.ImageLabel)[0]
+    monkeypatch.setattr(widgets, "picture", lambda name, height, widget: widgets.QPixmap(7, 7))
+    QApplication.sendEvent(logo, QEvent(QEvent.DevicePixelRatioChange))
+    assert logo.pixmap().width() == 7
+
+
+def test_program_errors_are_shown(ui):
+    """打包後沒有主控台：按鈕發生錯誤時須看得到，不可毫無反應。"""
+    for _ in range(2):
+        try:
+            raise ValueError("測試錯誤")
+        except ValueError as e:
+            ui.win.report_exception(type(e), e, None)
+    assert ui.win.log.isVisible() and ui.win.log.toPlainText().count("ValueError: 測試錯誤") == 1
+
+
+def test_closing_during_a_run_is_silent(ui, fake, files, capfd):
+    ui.add(files[0])
+    fake.go = False
+    ui.start()
+    ui.win.close()
+    assert not ui.win.isVisible() and ui.win.closing
+    fake.go = True
+    pump(0.2)
+    ui.win.running = False
+    assert "Error" not in capfd.readouterr().err
