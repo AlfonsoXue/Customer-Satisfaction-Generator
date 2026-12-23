@@ -11,8 +11,8 @@ import evakit as kit
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
-from PySide6.QtCore import QEvent, QPoint, QRect, Qt  # noqa: E402
-from PySide6.QtGui import QColor  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QPropertyAnimation, QRect, Qt  # noqa: E402
+from PySide6.QtGui import QColor, QKeyEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QWidget  # noqa: E402
 
@@ -78,13 +78,20 @@ class Driver:
         pump()
 
     def rows(self):
-        return [r for r in self.win.findChildren(window.FileRow) if r.isVisible()]
+        return [t for t in self.win.grid.tiles if t.isVisible()]
 
     def names(self):
         return [f["name"] for f in self.win.files]
 
     def texts(self, parent=None):
         return " ".join(w.text() for w in (parent or self.win).findChildren(QLabel) if w.isVisible())
+
+    def states(self):
+        return [t.state for t in self.win.grid.tiles]
+
+    def page(self, number):
+        """按左側步驟切換頁面。"""
+        self.click(self.win.steps[number])
 
 
 @pytest.fixture(scope="session")
@@ -97,8 +104,9 @@ def app():
 
 @pytest.fixture
 def ui(app, monkeypatch, tmp_path):
+    widgets.Keys.used = False
     win = window.MainWindow()
-    win.resize(860, 760)
+    win.resize(1120, 720)
     win.show()
     pump()
     yield Driver(win, monkeypatch, tmp_path)
@@ -144,35 +152,45 @@ def files(tmp_path):
 
 
 # ============================ 畫面 ============================
-@pytest.mark.parametrize("size", [(760, 570), (860, 760), (1500, 950)])
+@pytest.mark.parametrize("size", [(900, 580), (1120, 720), (1700, 1000)])
 def test_layout_fits_at_every_size(ui, files, size):
-    """所有控制項都在視窗內、文字不被切掉；放不下時設定區可捲動，執行區固定可見。"""
+    """所有控制項都在視窗內、文字不被切掉；放不下時設定頁可捲動，執行區固定可見。"""
     ui.add(*files)
-    ui.win.show_log(True)
     ui.win.resize(*size)
-    pump(0.1)
-    for w in (ui.win.run_button, ui.win.log, ui.win.about_link, ui.win.bar):
+    ui.page(1)
+    pump(0.3)
+    for w in (ui.win.run_button, ui.win.about_link, ui.win.bar, *ui.win.steps):
         at = w.mapTo(ui.win, w.rect().bottomRight())
         assert w.isVisible() and at.x() < size[0] and at.y() < size[1]
-    for b in (ui.win.add_btn, ui.win.out_btn, *ui.win.mode.buttons.values(), *ui.win.clean_mode.buttons.values()):
+    for b in (ui.win.add_btn, ui.win.clear_btn, ui.win.out_btn, *ui.win.mode.buttons.values(), *ui.win.clean_mode.buttons.values()):
         assert b.fontMetrics().horizontalAdvance(b.text()) < b.width(), b.text()
-    ui.win.scroll.ensureWidgetVisible(ui.win.clean_btn)
+    ui.win.settings_scroll.ensureWidgetVisible(ui.win.clean_btn)
     pump()
     assert not ui.win.clean_btn.visibleRegion().isEmpty()
 
 
 def test_background_photo_and_footer(ui):
-    """v3.2 背景照片看得見且已淡化；v3.1 頁尾顯示版本、單位與日期。"""
+    """v3.2 背景照片看得見；v3.1 顯示版本、單位與日期。玻璃面板底色須與文字有足夠對比。"""
     image = ui.win.grab().toImage()
-    pixels = [QColor(image.pixel(5, y)) for y in range(0, image.height(), 5)]
-    assert len({p.rgb() for p in pixels}) > 10 and min(min(p.red(), p.green(), p.blue()) for p in pixels) > 140
+    assert len({image.pixel(5, y) for y in range(0, image.height(), 5)}) > 10
+    side, main = ui.win.glass
+    for panel, ok in ((side, lambda c: c.lightness() < 125), (main, lambda c: c.lightness() > 205)):
+        box = panel.geometry().adjusted(6, 40, -6, -40)
+        for x in (box.left(), box.right()):
+            assert all(ok(QColor(image.pixel(panel.parentWidget().mapTo(ui.win, QPoint(x, y))))) for y in range(box.top(), box.bottom(), 7))
     text = ui.texts()
     assert "運航管理部客運運務課" in text and "版本 v" in text and "最後更新" in text
 
 
-def test_images_exist():
-    for name in ("background.jpg", "icon.png", "logo.png", "file.png", "out.png", "mode.png", "target.png", "clean.png"):
+def test_images_exist(app):
+    for name in ("background.jpg", "icon.png", "logo.png"):
         assert os.path.getsize(widgets.asset(name)) > 100
+    source = "".join(f.read_text(encoding="utf-8") for f in (kit.ROOT / "eva_gui").glob("*.py"))
+    icons = [f for f in os.listdir(widgets.ASSETS) if f.endswith(".svg")]
+    for name in icons:                                      # 每個圖示都畫得出來，且沒有多餘的檔案
+        image = widgets.icon(name[:-4], "#123456").pixmap(20, 20).toImage()
+        assert any(QColor.fromRgba(image.pixel(x, y)).alpha() for x in range(20) for y in range(20)), name
+        assert f'"{name[:-4]}"' in source, name
 
 
 # ============================ 檔案與匯出路徑 ============================
@@ -201,6 +219,7 @@ def test_output_path(ui, tmp_path):
         asked.append(options == QFileDialog.DontConfirmOverwrite)
         return str(tmp_path / "新檔"), ""
     ui.patch.setattr(QFileDialog, "getSaveFileName", save_as)
+    ui.page(1)
     ui.click(ui.win.out_btn)
     assert ui.win.output == str(tmp_path / "新檔.xlsx") and ui.boxes == []
     before = ui.win.output = str(tmp_path / "其他.xlsx")
@@ -216,18 +235,19 @@ def test_output_path(ui, tmp_path):
 # ============================ 設定面板 ============================
 def test_panels_stay_inside_the_window(ui):
     """v3.3.1：獨立的強制回應視窗會使主視窗最小化後無法還原；故面板一律在主視窗內。"""
+    ui.page(1)
     for opener in (ui.win.target_btn, ui.win.clean_btn, ui.win.about_link):
         ui.click(opener)
         panel = ui.panel()
         assert panel is not None and not panel.isWindow() and QApplication.activeModalWidget() is None
-        assert panel.rect() == ui.win.rect() and not ui.win.add_btn.isEnabled()
+        assert panel.rect() == ui.win.rect() and not ui.win.out_btn.isEnabled()
         frame = panel.findChild(QWidget, "panel")
-        ui.win.resize(760, 570)                             # 最小尺寸仍完整可見
+        ui.win.resize(900, 580)                             # 最小尺寸仍完整可見
         pump()
         assert panel.rect() == ui.win.rect() and ui.win.rect().contains(frame.geometry())
         QTest.keyClick(panel, Qt.Key_Escape)
         pump()
-        assert ui.panel() is None and ui.win.add_btn.isEnabled()
+        assert ui.panel() is None and ui.win.out_btn.isEnabled()
     ui.click(ui.win.about_link)
     text = ui.texts(ui.panel())
     assert "僅獻給在PMS奮鬥的每一位" in text and "E09330" in text and "PySide6" in text                      # v3.1
@@ -237,6 +257,7 @@ def test_panels_stay_inside_the_window(ui):
 
 def test_target_panel(ui):
     table = kit.load_module(kit.ENGINE).YEAR_TARGETS
+    ui.page(1)
     ui.click(ui.win.target_btn)
     p = ui.panel()
     p.year.setText("2026")
@@ -272,6 +293,7 @@ def test_target_panel(ui):
 
 
 def test_clean_panel(ui):
+    ui.page(1)
     ui.click(ui.win.clean_mode.buttons["force"])
     original = ui.win.clean
     ui.click(ui.win.clean_btn)
@@ -312,6 +334,7 @@ def test_guards_before_running(ui, fake, files):
     ui.start()
     assert "新增檔案" in ui.boxes.pop()[1] and not fake.calls
     ui.add(files[0])
+    ui.page(1)
     ui.click(ui.win.mode.buttons["DATA_ONLY"])
     ui.answers = [False]
     ui.start()
@@ -325,6 +348,7 @@ def test_guards_before_running(ui, fake, files):
 
 def test_settings_reach_the_builder(ui, fake, files):
     ui.add(*files)
+    ui.page(1)
     ui.click(ui.win.clean_mode.buttons["force"])
     ui.win._set_targets({"2026": [4.6] * 7})
     ui.win._set_clean(panels.CleanOptions(keep="14 26", header="5", password="pw", save=False))
@@ -344,10 +368,10 @@ def test_run_button_follows_the_state(ui, fake, files):
     fake.go = False
     ui.start()
     assert ui.buttons() == ["暫停", "停止"] and not ui.win.add_btn.isEnabled()
-    assert not ui.rows()[0].remove_btn.isEnabled()
+    assert not ui.rows()[0].remove_btn.isVisible()
     fake.go = True
     ui.finish()
-    assert ui.buttons() == ["✓ 完成"] and "✓ 匯出完成" in ui.texts() and ui.win.bar.value == 1 and ui.win.log.isHidden()
+    assert ui.buttons() == ["✓ 完成"] and "✓ 匯出完成" in ui.texts() and ui.win.bar.value == 1 and not ui.win.log.isVisible()
     assert ui.win.open_link.isVisible() and "共用 " in ui.texts()
     ui.click(ui.win.run_button.run)
     assert ui.buttons() == ["開始產生"] and "就緒" in ui.texts() and ui.win.bar.value == 0 and not ui.win.open_link.isVisible()
@@ -365,7 +389,7 @@ def test_run_button_follows_the_state(ui, fake, files):
     ui.start()
     ui.click(ui.win.run_button.stop)
     ui.finish()
-    assert ui.buttons() == ["重新產生"] and "已停止" in ui.texts() and ui.win.log.isHidden()
+    assert ui.buttons() == ["重新產生"] and "已停止" in ui.texts() and not ui.win.log.isVisible()
     assert "[錯誤]" not in ui.win.log.toPlainText() and ui.boxes == [], "v3.3.1：完成時不跳出訊息框"
 
 
@@ -390,18 +414,18 @@ def test_time_and_animation_while_waiting(ui, fake, files):
     ui.add(files[0])
     fake.go = False
     ui.start()
-    assert "正在估算剩餘時間" in ui.texts() and ui.win.spinner.isVisible() and ui.win.bar.moving
+    assert "正在估算剩餘時間" in ui.texts() and ui.win.steps[2].busy and ui.win.bar.moving
     ui.win.started -= 100                                   # 假裝已執行 100 秒
     until(lambda: "約剩" in ui.win.note.text())
     assert ui.win.note.text().startswith("已用 1 分 40 秒")
     ui.click(ui.win.run_button.pause)
-    until(lambda: "暫停（" in ui.win.status.text())
-    assert ui.buttons() == ["繼續", "停止"] and not ui.win.spinner.isVisible() and not ui.win.bar.moving
+    until(lambda: "暫停" in ui.win.status.text())
+    assert ui.buttons() == ["繼續", "停止"] and not ui.win.steps[2].busy and not ui.win.bar.moving
     ui.win.held -= 50
     ui.win.started -= 50                                    # 假裝暫停了 50 秒
     ui.click(ui.win.run_button.pause)
     pump(0.2)
-    assert ui.win.note.text().startswith("已用 1 分 40 秒") and ui.win.spinner.isVisible()
+    assert ui.win.note.text().startswith("已用 1 分 40 秒") and ui.win.steps[2].busy
 
 
 def test_closing_while_running_asks_first(ui, fake, files):
@@ -449,16 +473,18 @@ def test_generate_update_and_failure(ui, tmp_path):
     assert seen == sorted(seen) and len(set(seen)) > 5 and ui.buttons() == ["✓ 完成"]
     ui.win._set_targets(None)
     ui.win.set_files([str(b)])
+    ui.page(1)
     ui.click(ui.win.mode.buttons["DATA_ONLY"])
     ui.start()
     ui.finish()
     assert ui.buttons() == ["✓ 完成"] and "增量更新" in ui.win.log.toPlainText()
     wb = openpyxl.load_workbook(ui.win.output)
     assert wb["年度目標達成"]["C22"].value == 4.6 and "2026年6月" in wb["年度目標達成"]["B2"].value
-    ui.win.set_files([str(bad)])
+    ui.win.set_files([str(b), str(bad), str(a)])
     ui.start()
     ui.finish()
     assert ui.buttons() == ["重新產生"] and "bad.xlsx" in ui.win.log.toPlainText() and ui.boxes == []
+    assert ui.states() == ["done", "failed", "idle"]
 
 
 def test_pause_resume_and_stop_for_real(ui, tmp_path):
@@ -483,10 +509,10 @@ def test_pause_resume_and_stop_for_real(ui, tmp_path):
 # ============================ 覆核時找到的問題 ============================
 def test_removing_files_keeps_the_scroll_position(ui, tmp_path):
     """在同一位置連續按 ✕，依序移除該處的檔案，清單不可跳到最底。"""
-    paths = [tmp_path / f"m{i:02d}.xlsx" for i in range(20)]
+    paths = [tmp_path / f"m{i:02d}.xlsx" for i in range(40)]
     for p in paths:
         p.write_text("x")
-    ui.win.resize(760, 570)
+    ui.win.resize(900, 580)
     ui.add(*paths)
     x = ui.rows()[5].remove_btn
     at = x.mapTo(ui.win, x.rect().center())
@@ -494,7 +520,7 @@ def test_removing_files_keeps_the_scroll_position(ui, tmp_path):
         QTest.mouseClick(ui.win.childAt(at), Qt.LeftButton)
         pump()
         assert gone not in ui.names() and ui.win.scroll.verticalScrollBar().value() == 0
-    assert len(ui.names()) == 17
+    assert len(ui.names()) == 37
 
 
 def test_missing_source_files_leave_the_list(ui, fake, files):
@@ -507,7 +533,7 @@ def test_missing_source_files_leave_the_list(ui, fake, files):
     files[1].write_text("x" * 5000)                         # 執行期間檔案改變 → 結束後更新大小
     fake.go = True
     ui.finish()
-    assert ui.buttons() == ["重新產生"] and "4.9 KB" in ui.texts()
+    assert ui.buttons() == ["重新產生"] and ui.win.grid.tiles[0].size_text == "4.9 KB"
 
 
 def test_double_click_does_not_hit_the_next_button(ui, fake, files):
@@ -542,7 +568,10 @@ def test_keyboard_only(ui, fake, files):
     for _ in range(5):
         seen.append(ui.win.focusWidget())
         QTest.keyClick(ui.win.focusWidget(), Qt.Key_Tab)
-    assert seen == [ui.win.clear_btn, ui.win.add_btn, *(r.remove_btn for r in ui.rows()), ui.win.out_btn]
+    assert seen == [ui.win.clear_btn, ui.win.add_btn, *(r.remove_btn for r in ui.rows()), ui.win.run_button.run]
+    ui.win.steps[1].setFocus()
+    QTest.keyClick(ui.win.steps[1], Qt.Key_Return)
+    pump(0.3)
     ui.win.clean_btn.setFocus()
     QTest.keyClick(ui.win.clean_btn, Qt.Key_Return)
     pump()
@@ -612,3 +641,156 @@ def test_closing_during_a_run_is_silent(ui, fake, files, capfd):
     pump(0.2)
     ui.win.running = False
     assert "Error" not in capfd.readouterr().err
+
+
+# ============================ v4：玻璃質感介面 ============================
+def test_steps_and_tiles_follow_the_run(ui, monkeypatch, tmp_path):
+    """左側步驟與檔案方塊的狀態，與引擎實際進度一致；失敗時標示讀不到的那個檔案。"""
+    paths = [tmp_path / n for n in ("全球顧客滿意度 (JAN2026)_cleaned.xlsx", "DataExport (12).xlsx", "c.xlsx")]
+    for p in paths:
+        p.write_text("x")
+    steps, tell = lambda: [s.state for s in ui.win.steps], {}
+
+    def run_build(files, output, *_a):
+        tell["progress"] = _a[5]
+        while "end" not in tell:
+            time.sleep(0.01)
+        if tell.pop("end") == "bad":
+            raise RuntimeError("讀不到")
+        open(output, "w").write("x")
+    monkeypatch.setattr(runner, "run_build", run_build)
+    assert steps() == ["now", "todo", "todo"]
+    ui.add(*paths)
+    assert [t.title for t in ui.win.grid.tiles] == ["JAN 2026", "DataExport (12)", "c"]
+    ui.page(1)
+    assert steps() == ["done", "now", "todo"] and ui.win.out_btn.isVisible() and not ui.win.grid.isVisible()
+    for result, last, marks in (("bad", "now", ["done", "failed", "idle"]), ("ok", "done", ["done"] * 3)):
+        ui.start()
+        assert steps() == ["done", "done", "now"] and ui.win.grid.isVisible() and set(ui.states()) == {"idle"}
+        until(lambda: "progress" in tell)
+        tell["progress"](0.3, "讀取資料檔（2/3）")
+        pump(0.1)
+        assert ui.states() == ["done", "active", "idle"] and ui.win.steps[2].text_ == "讀取資料檔（2/3）"
+        if result == "ok":
+            tell["progress"](0.8, "建立分析頁籤")
+            pump(0.1)
+        tell["end"] = result
+        ui.finish()
+        assert ui.states() == marks and steps() == ["done", "done", last]
+        del tell["progress"]
+    ui.click(ui.win.run_button.run)
+    assert set(ui.states()) == {"idle"} and steps() == ["now", "todo", "todo"]
+
+
+def test_log_button_switches_back_and_forth(ui):
+    ui.click(ui.win.log_btn)
+    assert ui.win.log.isVisible() and ui.win.log_btn.isChecked()
+    ui.click(ui.win.log_btn)
+    assert not ui.win.log.isVisible() and not ui.win.log_btn.isChecked() and ui.win.add_btn.isVisible()
+
+
+def test_animation_does_not_recompute_the_background(ui, fake, files, monkeypatch):
+    """模糊與陰影只在版面改變時計算；動畫期間重算會使畫面不流暢。"""
+    ui.add(files[0])
+    fake.go = False
+    ui.start()
+    pump(0.3)
+    count = []
+    real = widgets.Backdrop._compose
+    monkeypatch.setattr(widgets.Backdrop, "_compose", lambda self, *a: count.append(a) or real(self, *a))
+    pump(0.5)
+    assert count == []
+    ui.win.resize(1000, 650)
+    pump(0.3)
+    assert count
+
+
+def test_focus_outline_only_for_keyboard_users(ui):
+    run = ui.win.run_button.run
+    ui.win.activateWindow()
+    assert ui.win.focusWidget() is ui.win.add_btn and not ui.win.add_btn.property("keys"), "剛開啟時不顯示外框"
+    ui.win.show_page(window.SETTINGS)                       # 有焦點的按鈕隱藏，焦點自動移走
+    pump()
+    assert not ui.win.focusWidget().property("keys")
+    ui.win.show_page(window.FILES)
+    widgets.Keys.used = True                                # 先前用過鍵盤
+    QTest.mousePress(run, Qt.LeftButton)
+    assert not run.property("keys")
+    QTest.mouseRelease(run, Qt.LeftButton, pos=QPoint(-50, -50))
+    ui.win.add_btn.setFocus()
+    QTest.keyClick(ui.win.add_btn, Qt.Key_Tab)
+    assert ui.win.focusWidget() is run and run.property("keys")
+
+
+def test_empty_hint_leaves_no_trace(ui, files):
+    """grab() 會整個重畫而看不出殘影，故比對螢幕上實際的內容與重畫後的內容。"""
+    def screen():
+        return ui.win.screen().grabWindow(ui.win.winId()).toImage()
+    for change in (lambda: ui.win.set_files(map(str, files)), lambda: ui.win.set_files([])):
+        change()
+        pump(0.3)
+        shown = screen()
+        ui.win.repaint()
+        pump()
+        assert shown == screen()
+
+
+@pytest.mark.parametrize("name,title", [
+    ("DataExportAPR2026.xlsx", "APR 2026"), ("全球顧客滿意度 (NOV2026)_cleaned.xlsx", "NOV 2026"), ("滿意度dec_2026.xlsx", "DEC 2026"),
+    ("SummAR2026.xlsx", "SummAR2026"), ("DataExport (12).xlsx", "DataExport (12)")])
+def test_tile_title(ui, tmp_path, name, title):
+    (tmp_path / name).write_text("x")
+    ui.add(tmp_path / name)
+    assert ui.win.grid.tiles[0].title == title
+
+
+def test_clearing_after_a_failure_starts_over(ui, fake, files):
+    fake.error = "x"
+    ui.add(files[0])
+    ui.start()
+    ui.finish()
+    ui.win.set_files([])
+    assert ui.buttons() == ["開始產生"] and [s.state for s in ui.win.steps] == ["now", "todo", "todo"]
+
+
+def test_settings_text_is_readable_in_a_small_window(ui):
+    ui.win.resize(900, 580)
+    ui.page(1)
+    pump(0.3)
+    for name in ("mode", "target", "clean"):
+        d = ui.win.cards[name].description
+        assert d.fontMetrics().horizontalAdvance(d.text()) <= d.width(), d.text()
+
+
+def test_holding_enter_removes_one_file(ui, files):
+    ui.add(*files)
+    x = ui.rows()[0].remove_btn
+    x.setFocus()
+    QApplication.sendEvent(x, QKeyEvent(QEvent.KeyPress, Qt.Key_Return, Qt.NoModifier, "", True))
+    assert len(ui.names()) == 2
+    QTest.keyClick(x, Qt.Key_Return)
+    assert len(ui.names()) == 1
+
+
+def test_tab_order_on_settings_and_return_from_log(ui):
+    ui.win.activateWindow()
+    ui.page(1)
+    ui.win.out_btn.setFocus()
+    seen = []
+    for _ in range(12):
+        seen.append(ui.win.focusWidget())
+        QTest.keyClick(ui.win.focusWidget(), Qt.Key_Tab)
+    order = [ui.win.out_btn, ui.win.target_btn, ui.win.clean_btn, ui.win.run_button.run]
+    assert [w for w in seen if w in order][:4] == order
+    ui.click(ui.win.log_btn)
+    ui.click(ui.win.log_btn)
+    assert ui.win.out_btn.isVisible()
+
+
+def test_page_switching_leaves_nothing_behind(ui):
+    for i in range(60):
+        ui.win.show_page(i % 3)
+        QApplication.processEvents()
+    pump(0.4)
+    assert not ui.win.pages.findChildren(QPropertyAnimation)
+    assert all(ui.win.pages.widget(i).graphicsEffect() is None for i in range(3))

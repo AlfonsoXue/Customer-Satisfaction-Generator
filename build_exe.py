@@ -6,8 +6,9 @@ import sys
 
 REQUIRED = ["EVA_儀表板GUI.py", "build_dashboard.py", "EVA_Dashboard.spec", "eva.ico",
             *(f"eva_gui/{f}" for f in ("__init__.py", "window.py", "panels.py", "widgets.py", "dialogs.py", "runner.py")),
-            *(f"eva_gui/assets/{f}" for f in ("background.jpg", "icon.png", "logo.png", "file.png", "out.png", "mode.png",
-                                              "target.png", "clean.png"))]
+            *(f"eva_gui/assets/{f}" for f in ("background.jpg", "icon.png", "logo.png")),
+            *(f"eva_gui/assets/{f}.svg" for f in ("alert", "check", "clean", "file", "folder", "info", "loader", "log", "mode", "out",
+                                                  "pause", "plus", "stop", "target", "x"))]
 MIN_PYTHON = (3, 10)                         # PySide6 的最低需求
 PACKAGES = ["pyinstaller", "pandas", "openpyxl==3.1.5", "pillow", "msoffcrypto-tool",
             "PySide6-Essentials==6.12.1"]          # 固定版本：介面套件影響畫面與打包內容；明細快速寫出依賴 openpyxl 內部寫檔流程

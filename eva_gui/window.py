@@ -1,53 +1,39 @@
 # -*- coding: utf-8 -*-
 """主視窗。產生報表的工作在獨立程序執行；等待它的執行緒只透過訊號更新畫面。"""
+import math
 import os
+import re
 import sys
 import threading
 import time
 import traceback
 from dataclasses import asdict
 
-from PySide6.QtCore import QLibraryInfo, Qt, QTimer, QTranslator, Signal
+from PySide6.QtCore import QLibraryInfo, QSize, Qt, QTimer, QTranslator, Signal
 from PySide6.QtGui import QIcon, QTextCursor
 from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QPlainTextEdit, QScrollArea, QVBoxLayout,
                                QWidget)
 
 from . import APP_DATE, APP_DEPT, APP_SUBTITLE, APP_TITLE, APP_VER, dialogs, runner
 from .panels import AboutPanel, CleanOptions, CleanPanel, TargetPanel
-from .widgets import (ACCENT, ACCENT_HOVER, INK, PAUSE, PAUSE_HOVER, START, START_HOVER, STYLE, WARN, WARN_HOVER, Backdrop,
-                      Card, ElidedLabel, ImageLabel, ProgressBar, Segments, SettingCard, Spinner, asset, button, label,
+from .widgets import (ACCENT, ACCENT_HOVER, CAPTION, INK, START, START_HOVER, STYLE, WARN, WARN_HOVER, Backdrop, ElidedLabel,
+                      Glass, ImageLabel, Pages, ProgressBar, Segments, SettingRow, Step, TileGrid, asset, button, icon, label,
                       separator)
 
-RUN_W, MARGIN = 144, 28
-
-
-class FileRow(QWidget):
-    def __init__(self, info, on_remove, parent):
-        super().__init__()
-        self.setObjectName("clear")
-        self.path = info["path"]
-        self.setFixedHeight(40)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(4, 0, 0, 0)
-        row.setSpacing(12)
-        row.addWidget(ImageLabel("file.png", 20, parent))
-        row.addWidget(ElidedLabel(info["name"], Qt.ElideMiddle), 1)
-        row.addWidget(label(runner.format_size(info["size"]), "muted"))
-        self.remove_btn = button("✕", lambda: on_remove(self.path), "remove", 24)
-        self.remove_btn.setToolTip("移除此檔案")
-        row.addWidget(self.remove_btn)
+FILES, SETTINGS, LOG = range(3)                    # 右側頁面
+READING = re.compile(r"讀取資料檔（(\d+)/")          # 引擎回報的階段名稱，用來得知正在讀第幾個檔案
 
 
 class RunButton(QWidget):
-    """執行區右側的按鈕，同一位置依狀態切換。剛切換時短暫不接受按下，避免連按兩下誤觸換上來的按鈕。"""
+    """執行區的按鈕，同一位置依狀態切換。剛切換時短暫不接受按下，避免連按兩下誤觸換上來的按鈕。"""
 
     def __init__(self, win):
         super().__init__()
         self.setObjectName("clear")
-        self.setFixedSize(RUN_W, 44)
+        self.setFixedHeight(52)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(8)
+        row.setSpacing(12)
         self.looks = {"idle": ("開始產生", START, START_HOVER, win.start),
                       "done": ("✓ 完成", ACCENT, ACCENT_HOVER, win.reset_progress),
                       "failed": ("重新產生", WARN, WARN_HOVER, win.start)}
@@ -55,8 +41,10 @@ class RunButton(QWidget):
         self.run = button("", self._guarded(lambda: self.looks[self.phase][3]()))
         self.pause = button("暫停", self._guarded(win.toggle_pause))
         self.stop = button("停止", self._guarded(win.stop))
+        self.stop.setIcon(icon("stop", "#FFFFFF"))
         for b in (self.run, self.pause, self.stop):
-            row.addWidget(b)
+            b.setIconSize(QSize(18, 18))
+            row.addWidget(b, 1)
         self.paint(self.stop, WARN, WARN_HOVER)
         self.set_phase("idle")
 
@@ -64,11 +52,12 @@ class RunButton(QWidget):
         return lambda: slot() if time.monotonic() - self.changed > self.guard else None
 
     @staticmethod
-    def paint(b, color, hover):
-        b.setStyleSheet(f"QPushButton {{ background: {color}; border: 2px solid {color}; color: white; font-size: 16px;"
-                        f" font-weight: bold; border-radius: 6px; min-height: 40px; padding: 0; }}"
-                        f"QPushButton:hover {{ background: {hover}; }} QPushButton:focus {{ border-color: {hover}; }}"
-                        f"QPushButton:disabled {{ background: #A9B0B5; border-color: #A9B0B5; }}")
+    def paint(b, color, hover, text="white", border=None):
+        border = border or color
+        b.setStyleSheet(f"QPushButton {{ background: {color}; border: 2px solid {border}; color: {text}; font-size: 17px;"
+                        f" font-weight: bold; border-radius: 26px; min-height: 48px; padding: 0; }}"
+                        f"QPushButton:hover {{ background: {hover}; }} QPushButton[keys=\"true\"]:focus {{ border-color: {INK}; }}"
+                        f"QPushButton:disabled {{ background: #A9B5AF; border-color: #A9B5AF; color: white; }}")
 
     def set_phase(self, phase):
         """idle=開始產生、running=暫停＋停止、done=✓ 完成、failed=重新產生。"""
@@ -88,7 +77,8 @@ class RunButton(QWidget):
 
     def set_paused(self, paused):
         self.pause.setText("繼續" if paused else "暫停")
-        self.paint(self.pause, *((ACCENT, ACCENT_HOVER) if paused else (PAUSE, PAUSE_HOVER)))
+        self.pause.setIcon(QIcon() if paused else icon("pause", INK))
+        self.paint(self.pause, *((ACCENT, ACCENT_HOVER) if paused else ("#FFFFFF", "#EDF4F0", INK, "#BFCDC6")))
 
 
 class MainWindow(Backdrop):
@@ -103,134 +93,170 @@ class MainWindow(Backdrop):
         self.running, self.finished, self.control, self.closing = False, None, None, False
         self.current, self.target, self.stage, self.color = 0.0, 0.0, "", ACCENT
         self.started, self.held, self.eta = 0.0, None, None        # held：按下暫停的時間；None=未暫停
+        self.before_log = FILES
+        self.beat = 0.0                              # 上次更新畫面的時間
         self.setWindowTitle(APP_TITLE)
-        self.setMinimumSize(760, 570)
+        self.setMinimumSize(900, 580)
         self._build()
         self._sync()
+        self.add_btn.setFocus()                      # 開啟後按 Enter 即可新增檔案
         self.logged.connect(self._append_log)
         self.progressed.connect(self._on_progress)
         self.ended.connect(self._finish)
-        self.timer = QTimer(self, interval=50, timeout=self._tick)
+        self.timer = QTimer(self, interval=16, timerType=Qt.PreciseTimer, timeout=self._tick)     # 約每秒 60 格
 
     # ---------------- 版面 ----------------
     def _build(self):
         whole = QVBoxLayout(self)
         whole.setContentsMargins(0, 0, 0, 0)
         self.content = QWidget()                   # 設定面板開啟時整塊停用
-        self.content.setObjectName("page")
+        self.content.setObjectName("clear")
         whole.addWidget(self.content)
         page = QVBoxLayout(self.content)
-        page.setContentsMargins(MARGIN, 16, MARGIN - 10, 8)
-        page.setSpacing(6)
+        page.setContentsMargins(28, 14, 28, 22)
+        page.setSpacing(12)
 
         head, titles = QHBoxLayout(), QVBoxLayout()
         titles.setSpacing(0)
         titles.addWidget(label(APP_TITLE, "title"))
-        titles.addWidget(label(APP_SUBTITLE, "muted"))
+        titles.addWidget(label(APP_SUBTITLE, "onphoto"))
+        head.setSpacing(12)
+        head.addWidget(ImageLabel("icon.png", 36, self))
         head.addLayout(titles, 1)
-        head.addWidget(ImageLabel("logo.png", 36, self))
-        head.setContentsMargins(0, 0, 10, 6)
         page.addLayout(head)
 
-        # ---- 設定區(放不下時可捲動) ----
-        self.scroll = QScrollArea(widgetResizable=True)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll.viewport().setAutoFillBackground(False)
-        inside = QWidget()
-        inside.setObjectName("page")
-        self.scroll.setWidget(inside)
-        cards = QVBoxLayout(inside)
-        cards.setContentsMargins(0, 0, 10, 0)
-        cards.setSpacing(8)
-        self.add_btn = button("＋ 新增檔案", self.add_files, width=112)
-        self.clear_btn = button("清空", self.clear_files, width=64)
-        self.out_btn = button("變更…", self.choose_output, width=72)
-        self.mode = Segments({"重建所有頁籤": "FULL", "僅更新資料與標題": "DATA_ONLY"}, 310, self._sync)
-        self.target_btn = button("設定…", lambda: TargetPanel(self, self.targets, self._set_targets), width=72)
-        self.clean_mode = Segments({"自動偵測": "auto", "一律清理": "force", "不清理": "off"}, 282, self._sync)
-        self.clean_btn = button("設定…", lambda: CleanPanel(self, self.clean, self._set_clean), width=72)
-        self.files_card = Card()
-        box = QVBoxLayout(self.files_card)
-        box.setContentsMargins(16, 11, 16, 11)
+        body = QHBoxLayout()
+        body.setSpacing(22)
+        page.addLayout(body, 1)
+        side, main = Glass("#0A3D30", .58), Glass("#FFFFFF", .84)
+        self.glass = [side, main]
+        side.setFixedWidth(256)
+        body.addWidget(side)
+        body.addWidget(main, 1)
+
+        # ---- 左側：步驟、處理記錄、關於 ----
+        left = QVBoxLayout(side)
+        left.setContentsMargins(12, 14, 12, 12)
+        left.setSpacing(0)
+        self.steps = [Step(1, "選擇資料檔", lambda: self.show_page(FILES)),
+                      Step(2, "確認設定", lambda: self.show_page(SETTINGS)),
+                      Step(3, "產生報表", lambda: self.show_page(FILES), last=True)]
+        for step in self.steps:
+            left.addWidget(step)
+        left.addStretch(1)
+        self.log_btn = button("處理記錄", lambda: self.show_log(self.pages.currentIndex() != LOG), "nav", icon_name="log")
+        self.log_btn.setCheckable(True)
+        self.about_link = button("關於本程式", lambda: AboutPanel(self), "nav", icon_name="info")
+        left.addWidget(self.log_btn)
+        left.addWidget(self.about_link)
+        version = label(f"版本 {APP_VER}　最後更新 {APP_DATE}\n{APP_DEPT}", "onphoto")
+        version.setContentsMargins(12, 8, 0, 0)
+        left.addWidget(version)
+
+        # ---- 右側：頁面 ----
+        right = QVBoxLayout(main)
+        right.setContentsMargins(30, 20, 30, 22)
+        right.setSpacing(12)
         top, texts = QHBoxLayout(), QVBoxLayout()
-        texts.setSpacing(1)
-        texts.addWidget(label("資料檔", "bold"))
-        self.files_label = ElidedLabel(role="muted")
-        texts.addWidget(self.files_label)
+        texts.setSpacing(0)
+        self.heading, self.subheading = label("", "page"), ElidedLabel(role="muted", mode=Qt.ElideMiddle)
+        texts.addWidget(self.heading)
+        texts.addWidget(self.subheading)
+        self.clear_btn = button("清空", self.clear_files, width=68)
+        self.add_btn = button("新增檔案", self.add_files, width=116, icon_name="plus")
         top.setSpacing(8)
         top.addLayout(texts, 1)
         top.addWidget(self.clear_btn)
         top.addWidget(self.add_btn)
-        box.addLayout(top)
-        self.file_box = QVBoxLayout()
-        self.file_box.setSpacing(0)
-        box.setSpacing(8)
-        box.addLayout(self.file_box)
-        self.cards = {"out": SettingCard("out.png", "匯出檔", [self.out_btn], self, Qt.ElideMiddle),
-                      "mode": SettingCard("mode.png", "產生模式", [self.mode], self),
-                      "target": SettingCard("target.png", "目標值", [self.target_btn], self),
-                      "clean": SettingCard("clean.png", "資料清理", [self.clean_mode, self.clean_btn], self)}
-        for card in (self.files_card, *self.cards.values()):
-            cards.addWidget(card)
-        cards.addStretch(1)
-        page.addWidget(self.scroll, 1)
+        right.addLayout(top)
+        self.grid, self.log = TileGrid(), QPlainTextEdit(readOnly=True)
+        self.pages = Pages()
+        self.scroll = self._scrolling(self.grid)
+        self.settings_scroll = self._scrolling(self._settings_page())
+        for w in (self.scroll, self.settings_scroll, self.log):
+            self.pages.addWidget(w)
+        right.addWidget(self.pages, 1)
 
-        # ---- 執行區 ----
-        run_card = Card()
-        outer = QVBoxLayout(run_card)
-        outer.setContentsMargins(16, 10, 16, 10)
-        outer.setSpacing(8)
-        row, left, first, last = QHBoxLayout(), QVBoxLayout(), QHBoxLayout(), QHBoxLayout()
-        self.spinner, self.status, self.bar, self.note = Spinner(), label("", "bold"), ProgressBar(), label("", "muted")
-        self.log_link = button("", lambda: self.show_log(self.log.isHidden()), "link")
-        self.open_link = button("開啟所在資料夾", self.open_result, "link")
-        self.open_link.setProperty("accent", True)
-        first.setSpacing(6)
-        first.addWidget(self.spinner)
-        first.addWidget(self.status, 1)
-        last.setSpacing(16)
-        last.addWidget(self.log_link)
+        # ---- 右側：執行區(固定在下方) ----
+        right.addWidget(separator())
+        line, last = QHBoxLayout(), QHBoxLayout()
+        self.status, self.percent, self.bar, self.note = label("", "status"), label("", "percent"), ProgressBar(), label("", "muted")
+        line.addWidget(self.status, 1)
+        line.addWidget(self.percent)
+        self.open_link = button("開啟所在資料夾", self.open_result, "link", icon_name="folder")
+        last.addWidget(self.note, 1)
         last.addWidget(self.open_link)
-        last.addStretch(1)
-        last.addWidget(self.note)
-        left.setSpacing(4)
-        left.addLayout(first)
-        left.addWidget(self.bar)
-        left.addLayout(last)
         self.run_button = RunButton(self)
-        row.setSpacing(16)
-        row.addLayout(left, 1)
-        row.addWidget(self.run_button)
-        outer.addLayout(row)
-        self.log = QPlainTextEdit(readOnly=True)
-        self.log.setFixedHeight(150)
-        outer.addWidget(self.log)
-        wrap = QHBoxLayout()
-        wrap.setContentsMargins(0, 0, 10, 0)
-        wrap.addWidget(run_card)
-        page.addLayout(wrap)
-
-        foot = QHBoxLayout()
-        foot.setContentsMargins(0, 0, 10, 0)
-        self.about_link = button("關於本程式", lambda: AboutPanel(self), "link")
-        self.about_link.setProperty("accent", True)
-        foot.addWidget(self.about_link)
-        foot.addStretch(1)
-        foot.addWidget(label(f"版本 {APP_VER}　{APP_DEPT}　最後更新 {APP_DATE}", "muted"))
-        page.addLayout(foot)
+        run = QVBoxLayout()
+        run.setSpacing(6)
+        run.addLayout(line)
+        run.addWidget(self.bar)
+        run.addLayout(last)
+        run.addSpacing(4)
+        run.addWidget(self.run_button)
+        right.addLayout(run)
+        keep = self.open_link.sizePolicy()           # 隱藏時仍保留高度，版面不跳動
+        keep.setRetainSizeWhenHidden(True)
+        self.open_link.setSizePolicy(keep)
         self.settings = (self.add_btn, self.clear_btn, self.out_btn, self.mode, self.target_btn, self.clean_mode, self.clean_btn)
-        self.show_log(False)
         self._show_idle()
+
+    @staticmethod
+    def _scrolling(widget):
+        area = QScrollArea(widgetResizable=True)
+        area.setFocusPolicy(Qt.NoFocus)              # 按 Tab 時不停在看不見的捲動區
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        area.viewport().setAutoFillBackground(False)
+        widget.setAutoFillBackground(False)
+        area.setWidget(widget)
+        return area
+
+    def _settings_page(self):
+        self.out_btn = button("變更…", self.choose_output, width=76)
+        self.mode = Segments({"重建所有頁籤": "FULL", "僅更新資料與標題": "DATA_ONLY"}, 312, self._sync)
+        self.target_btn = button("設定…", lambda: TargetPanel(self, self.targets, self._set_targets), width=76)
+        self.clean_mode = Segments({"自動偵測": "auto", "一律清理": "force", "不清理": "off"}, 270, self._sync)
+        self.clean_btn = button("設定…", lambda: CleanPanel(self, self.clean, self._set_clean), width=76)
+        self.cards = {"out": SettingRow("out", "匯出檔", [self.out_btn], Qt.ElideMiddle),
+                      "mode": SettingRow("mode", "產生模式", [self.mode]),
+                      "target": SettingRow("target", "目標值", [self.target_btn]),
+                      "clean": SettingRow("clean", "資料清理", [self.clean_mode, self.clean_btn])}
+        inside = QWidget()
+        inside.setObjectName("clear")
+        rows = QVBoxLayout(inside)
+        rows.setContentsMargins(0, 0, 4, 0)
+        rows.setSpacing(10)
+        for card in self.cards.values():
+            rows.addWidget(card)
+        rows.addStretch(1)
+        return inside
+
+    def show_page(self, index):
+        self.pages.go(index)
+        self._sync()
+
+    def show_log(self, show):
+        if show and self.pages.currentIndex() != LOG:
+            self.before_log = self.pages.currentIndex()
+        self.show_page(LOG if show else self.before_log)       # 關閉時回到原本的頁面
+        if show:
+            self.log.moveCursor(QTextCursor.End)
 
     # ---------------- 設定 ----------------
     def _sync(self):
-        """依目前設定更新各列說明文字。"""
-        self.files_label.setText(
-            f"已選 {len(self.files)} 個檔案，合計 {runner.format_size(sum(f['size'] for f in self.files))}" if self.files
-            else "請新增要匯入的 DataExport*.xlsx，可一次選取多個")
+        """依目前設定與頁面更新標題、各列說明與步驟。"""
+        page = self.pages.currentIndex()
+        chosen = (f"已選 {len(self.files)} 個檔案，合計 {runner.format_size(sum(f['size'] for f in self.files))}" if self.files
+                  else "尚未選擇檔案")
+        busy = self.run_button.phase != "idle"
+        self.heading.setText({FILES: "產生報表" if busy else "選擇資料檔", SETTINGS: "確認設定", LOG: "處理記錄"}[page])
+        self.subheading.setText({FILES: chosen, SETTINGS: "通常不用調整，直接按「開始產生」即可", LOG: "產生過程的詳細訊息；⚠ 為需要留意的項目"}[page])
+        self.add_btn.setVisible(page == FILES)
+        self.clear_btn.setVisible(page == FILES)
+        self.log_btn.setChecked(page == LOG)
         self.cards["out"].description.setText(self.output)
         self.cards["mode"].description.setText(
-            "內容最完整，請選入所有月份的檔案；會覆蓋分析頁的手動修改" if self.mode.value() == "FULL"
+            "會覆蓋手動修改；請選入所有月份的檔案" if self.mode.value() == "FULL"
             else "只加入新的問卷，並更新標題與選單；保留分析頁的手動修改")
         self.cards["target"].description.setText(
             f"已自訂 {next(iter(self.targets))} 年目標值" if self.targets else "使用預設目標值")
@@ -242,6 +268,35 @@ class MainWindow(Backdrop):
         if o.password.strip():
             text += "；已設檔案密碼"
         self.cards["clean"].description.setText(text)
+        self._show_steps(chosen)
+
+    def _show_steps(self, chosen=None):
+        """左側步驟：目前所在的步驟、已完成的步驟與簡短說明。"""
+        phase, page = self.run_button.phase, self.pages.currentIndex()
+        started = phase != "idle"
+        states = ["done" if started or (self.files and page != FILES) else "now",
+                  "done" if started else "now" if page == SETTINGS else "todo",
+                  {"idle": "todo", "done": "done"}.get(phase, "now")]
+        if page == LOG and not started:
+            states = ["done" if self.files else "todo", "todo", "todo"]
+        texts = [chosen or self.steps[0].text_, "重建所有頁籤" if self.mode.value() == "FULL" else "僅更新資料與標題",
+                 {"idle": "就緒", "done": "匯出完成", "failed": self.status.text()}.get(phase, self.stage or "準備中")]
+        for step, state, text in zip(self.steps, states, texts):
+            step.show_state(state, text, step is self.steps[2] and phase == "running" and self.held is None)
+
+    def _show_tiles(self, failed=False):
+        """依引擎回報的階段標示各檔案：已讀取、讀取中、未讀取；失敗時標示讀到一半的檔案。"""
+        found = READING.search(self.stage)
+        at = int(found[1]) - 1 if found else len(self.files) if self.stage and self.stage != "準備中" else 0
+        for i, tile in enumerate(self.grid.tiles):
+            if self.run_button.phase == "idle":
+                state = "idle"
+            else:
+                state = "done" if i < at else "idle" if i > at or not found else "active" if self.running else \
+                    "failed" if failed else "idle"
+            tile.set_state(state)
+            if state == "active" and self.held is None:
+                tile.update()
 
     def _set_targets(self, targets):
         self.targets = targets
@@ -259,27 +314,18 @@ class MainWindow(Backdrop):
                 files.append(runner.file_info(p))
             except OSError:
                 continue
-        self.files = files
-        focus = QApplication.focusWidget()
-        if focus is not None and isinstance(focus.parentWidget(), FileRow):
-            self.scroll.setFocus()                   # 否則焦點會沿著被移除的列往下跳，使清單捲到最底
-        while self.file_box.count():
-            old = self.file_box.takeAt(0).widget()
-            old.hide()
-            old.deleteLater()
         for info in files:
-            self.file_box.addWidget(separator())
-            self.file_box.addWidget(FileRow(info, self.remove_file, self))
-        order = [self.clear_btn, self.add_btn, *(r.remove_btn for r in self._rows()), self.out_btn]
+            info["size_text"] = runner.format_size(info["size"])
+        self.files = files
+        self.grid.show_files(files, self.remove_file)
+        order = [self.clear_btn, self.add_btn, *(t.remove_btn for t in self.grid.tiles), self.out_btn,
+                 *self.mode.buttons.values(), self.target_btn, *self.clean_mode.buttons.values(), self.clean_btn, self.log,
+                 self.open_link, self.run_button.run, self.run_button.pause, self.run_button.stop]
         for a, b in zip(order, order[1:]):
             QWidget.setTabOrder(a, b)
         self._sync()
-        if self.run_button.phase == "done":          # 換了檔案，上一次的結果不再適用
+        if self.run_button.phase == "done" or (self.run_button.phase == "failed" and not files):    # 上一次的結果不再適用
             self.reset_progress()
-
-    def _rows(self):
-        rows = [self.file_box.itemAt(i).widget() for i in range(self.file_box.count())]
-        return [r for r in rows if isinstance(r, FileRow)]
 
     def refresh_files(self):
         """重新讀取清單中的檔案(大小可能已改變)；回傳已不存在而移除的檔名。"""
@@ -363,12 +409,14 @@ class MainWindow(Backdrop):
         self.running = running
         for w in self.settings:
             w.setEnabled(not running)
-        for row in self._rows():
-            row.remove_btn.setEnabled(not running)
+        for tile in self.grid.tiles:
+            tile.remove_btn.setVisible(not running)
         if running:
             self.run_button.set_phase("running")
             self.run_button.pause.setFocus()
             self.open_link.hide()
+            self.beat = time.monotonic()
+            self.show_page(FILES)
             self.timer.start()
             self._tick()
         else:
@@ -402,33 +450,39 @@ class MainWindow(Backdrop):
             bar.setValue(bar.maximum())
 
     def _tick(self):
-        """執行中每 50 毫秒更新一次進度、時間與動畫。"""
-        self.current += (self.target - self.current) * 0.15
+        """執行中持續更新進度、時間與動畫。依實際間隔計算，電腦忙碌時速度也一致。"""
+        now, passed = time.monotonic(), time.monotonic() - self.beat
+        self.beat = now
+        self.current += (self.target - self.current) * (1 - math.exp(-3.2 * passed))
         elapsed = (self.held or time.monotonic()) - self.started
         note, percent, stopping = f"已用 {runner.format_duration(elapsed)}", int(self.current * 100), self.control.stop_at is not None
         if stopping:
             status = "正在停止…"
             note += "，正在寫入檔案，完成後結束" if self.control.writing else ""
         elif self.held is not None:
-            status = f"{'已暫停' if self.control.paused else '即將暫停'}（{percent}%）"
+            status = "已暫停" if self.control.paused else "即將暫停…"
         else:
-            status = f"{self.stage}… {percent}%"
+            status = f"{self.stage}…"
             if elapsed > 5 and self.target > 0.05:
                 eta = elapsed * (1 - self.target) / self.target
-                self.eta = eta if self.eta is None else self.eta + (eta - self.eta) * 0.03
+                self.eta = eta if self.eta is None else self.eta + (eta - self.eta) * min(1, 0.6 * passed)
                 note += "，即將完成" if self.eta < 4 else f"，約剩 {runner.format_duration(max(5, round(self.eta / 5) * 5))}"
             else:
                 note += "，正在估算剩餘時間"
         moving = self.held is None
-        self._show_status(status, INK, note, moving)
+        self._show_status(status, INK, note, f"{percent}%")
         self.bar.show_state(self.current, ACCENT, moving)
+        self._show_steps()
+        self._show_tiles()
 
-    def _show_status(self, text, color=INK, note="", moving=False):
-        self.status.setText(text)
-        self.status.setStyleSheet(f"color: {color};")
-        self.note.setText(note)
-        self.spinner.setVisible(moving)
-        self.spinner.update()
+    def _show_status(self, text, color=INK, note="", percent=""):
+        for lab, value in ((self.status, text), (self.note, note), (self.percent, percent)):
+            if lab.text() != value:
+                lab.setText(value)
+        if self.status.property("shade") != color:
+            self.status.setProperty("shade", color)
+            self.status.setStyleSheet(f"color: {color};")
+            self.percent.setStyleSheet(f"color: {WARN if color == WARN else ACCENT};")
 
     def _finish(self, output, error):
         stopped, ok = isinstance(error, runner.RunStopped), error is None and os.path.exists(output)
@@ -440,11 +494,14 @@ class MainWindow(Backdrop):
         warned = "⚠" in self.log.toPlainText()
         self.color, self.current, self.held = ACCENT if ok else WARN, 1.0 if ok else self.current, None
         self._show_status("✓ 匯出完成，請查看處理記錄中的提醒（⚠）" if ok and warned else "✓ 匯出完成" if ok
-                          else "已停止，匯出檔沒有變更" if stopped else "未完成，請查看處理記錄", self.color, spent)
+                          else "已停止，匯出檔沒有變更" if stopped else "未完成，請查看處理記錄", self.color, spent,
+                          "100%" if ok else f"{int(self.current * 100)}%")
         self.bar.show_state(self.current, self.color)
         self.finished = output if ok else None
         self.open_link.setVisible(ok)
         self.run_button.set_phase("done" if ok else "failed")
+        self._sync()
+        self._show_tiles(failed=not stopped)
         if self.content.isEnabled():
             self.run_button.run.setFocus()
         if stopped:
@@ -454,7 +511,7 @@ class MainWindow(Backdrop):
         QApplication.alert(self)                     # 使用者正在看其他視窗時，閃爍工作列圖示提醒
 
     def _show_idle(self):
-        self._show_status("就緒")
+        self._show_status("就緒", percent="0%")
         self.bar.show_state(0.0)
         self.open_link.hide()
 
@@ -463,12 +520,8 @@ class MainWindow(Backdrop):
         self.current, self.target, self.finished = 0.0, 0.0, None
         self.run_button.set_phase("idle")
         self._show_idle()
-
-    def show_log(self, show):
-        self.log.setVisible(show)
-        self.log_link.setText("收合處理記錄 ▴" if show else "檢視處理記錄 ▾")
-        if show:
-            self.log.moveCursor(QTextCursor.End)
+        self._show_tiles()
+        self.show_page(FILES)
 
     def open_result(self):
         if not runner.open_folder(self.finished):
@@ -487,8 +540,8 @@ class MainWindow(Backdrop):
         """放在螢幕可用範圍 area 的中央；螢幕小或縮放比例高時縮小高度，標題列一定看得到。"""
         title = 32                                   # 標題列高度(約略)
         room = area.height() - title
-        self.setMinimumSize(min(760, area.width()), min(570, room))
-        self.resize(min(860, area.width()), min(760, max(570, room - 28), room))
+        self.setMinimumSize(min(900, area.width()), min(580, room))
+        self.resize(min(1120, area.width()), min(720, max(580, room - 28), room))
         self.move(area.left() + (area.width() - self.width()) // 2, area.top() + (room - self.height()) // 2)
 
     def report_exception(self, kind, value, trace):
@@ -499,6 +552,18 @@ class MainWindow(Backdrop):
         if text not in self.log.toPlainText():
             self._append_log(f"\n[程式錯誤] 請將以下內容提供給維護人員：\n{text}")
             self.show_log(True)
+
+
+def tint_caption(handle):
+    """Windows 11：標題列顏色與背景照片上緣一致；Windows 10 不支援，維持原色。"""
+    try:
+        import ctypes
+        for attribute, color in ((35, CAPTION), (36, "#FFFFFF")):           # 底色、文字色
+            r, g, b = (int(color[i:i + 2], 16) for i in (1, 3, 5))
+            value = ctypes.c_int(r | g << 8 | b << 16)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.c_void_p(handle), attribute, ctypes.byref(value), 4)
+    except Exception:                                # 只影響外觀
+        pass
 
 
 def launch():
@@ -521,6 +586,8 @@ def launch():
     if app.primaryScreen():                          # 遠端桌面等情況可能暫時沒有螢幕資訊
         win.place(app.primaryScreen().availableGeometry())
     else:
-        win.resize(860, 760)
+        win.resize(1120, 720)
     win.show()
+    if sys.platform == "win32":
+        tint_caption(int(win.winId()))
     return app.exec()

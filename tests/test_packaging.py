@@ -79,7 +79,7 @@ def test_every_import_is_installed_by_build(source, monkeypatch):
 def test_every_interface_file_is_required():
     """介面拆成多個檔案：少放任何一個都要在打包前提示，而不是打包後才出錯。"""
     folder = kit.ROOT / "eva_gui"
-    have = {p.relative_to(kit.ROOT).as_posix() for p in folder.rglob("*") if p.is_file() and p.suffix in (".py", ".png", ".jpg")}
+    have = {p.relative_to(kit.ROOT).as_posix() for p in folder.rglob("*") if p.is_file() and p.suffix in (".py", ".png", ".jpg", ".svg")}
     assert have == {f for f in build_exe().REQUIRED if f.startswith("eva_gui/")}
 
 
@@ -101,7 +101,8 @@ def test_spec_bundles_hidden_modules(monkeypatch):
     """函式內才匯入的引擎與介面、介面圖片須明列；用不到的大型 Qt 檔案移除，但視窗必要的檔案須保留。"""
     hooks = pytest.importorskip("PyInstaller.utils.hooks")
     monkeypatch.setattr(hooks, "collect_all", lambda pkg: ([(pkg, pkg)], [], [f"{pkg}.hidden"]))
-    keep = ["PySide6/Qt6Core.dll", "PySide6/Qt6Gui.dll", "PySide6/Qt6Widgets.dll", "PySide6/plugins/platforms/qwindows.dll",
+    keep = ["PySide6/Qt6Core.dll", "PySide6/Qt6Gui.dll", "PySide6/Qt6Widgets.dll",
+            "PySide6/Qt6Svg.dll", "PySide6/plugins/platforms/qwindows.dll",
             "PySide6/plugins/imageformats/qjpeg.dll", "PySide6\\translations\\qtbase_zh_TW.qm", "eva_gui/assets/icon.png", "python3.dll"]
     drop = ["PySide6/opengl32sw.dll", "PySide6/Qt6Quick.dll", "PySide6/Qt6Pdf.dll", "PySide6\\translations\\qtbase_de.qm"]
     got = {}
