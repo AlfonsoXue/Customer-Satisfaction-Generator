@@ -100,6 +100,75 @@ def icon(name, color, size=20):
     return QIcon(big)
 
 
+def draw_badge(p, size, circle, check, t=1.0):
+    """完成徽章：圓底加圓潤的勾勾。t 由 0 到 1 為出現的過程：圓圈先彈出，勾勾再一筆畫出。"""
+    grow = QEasingCurve(QEasingCurve.OutBack).valueForProgress(min(1.0, t / .5))
+    if grow <= 0:
+        return
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    p.translate(size / 2, size / 2)
+    p.scale(size / 24, size / 24)                    # 以 24×24 為設計尺寸
+    radius = 10.6 * grow
+    shade = QLinearGradient(0, -radius, 0, radius)
+    shade.setColorAt(0, QColor(circle).lighter(118))
+    shade.setColorAt(1, QColor(circle))
+    p.setPen(Qt.NoPen)
+    p.setBrush(shade)
+    p.drawEllipse(QPointF(0, 0), radius, radius)
+    drawn = QEasingCurve(QEasingCurve.OutCubic).valueForProgress(max(0.0, (t - .35) / .65))
+    if drawn > 0:
+        start, turn, end = QPointF(-4.7, .4), QPointF(-1.4, 3.7), QPointF(5.0, -3.4)
+        bend = .34                                   # 短邊約占全長三分之一
+        line = QPainterPath(start)
+        line.lineTo(start + (turn - start) * min(1.0, drawn / bend))
+        if drawn > bend:
+            line.lineTo(turn + (end - turn) * ((drawn - bend) / (1 - bend)))
+        p.setPen(QPen(QColor(check), 2.7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(line)
+    p.restore()
+
+
+def badge_icon(size, circle, check, t=1.0):
+    big = QPixmap(size * 3, size * 3)
+    big.fill(Qt.transparent)
+    p = QPainter(big)
+    draw_badge(p, size * 3, circle, check, t)
+    p.end()
+    return QIcon(big)
+
+
+class DoneBadge(QWidget):
+    """完成時出現的徽章；play() 播放出現動畫，以 on_frame 通知其他地方同步更新。"""
+
+    def __init__(self, size, on_frame):
+        super().__init__()
+        self.setFixedSize(size, size)
+        self._t = 0.0
+        self._show = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=600)
+        self._show.valueChanged.connect(self._frame)
+        self._on_frame = on_frame
+        self.hide()
+
+    def _frame(self, t):
+        self._t = t
+        self.update()
+        self._on_frame(t)
+
+    def play(self):
+        self.show()
+        self._show.stop()
+        self._show.start()
+
+    def clear(self):
+        self._show.stop()
+        self.hide()
+
+    def paintEvent(self, _event):
+        draw_badge(QPainter(self), self.width(), ACCENT, "white", self._t)
+
+
 class IconLabel(QWidget):
     def __init__(self, name, size=20, color=ACCENT):
         super().__init__()

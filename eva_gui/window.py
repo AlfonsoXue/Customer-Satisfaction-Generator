@@ -17,9 +17,9 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QScrollAr
 from . import APP_DATE, APP_DEPT, APP_SUBTITLE, APP_TITLE, APP_VER, OUTPUT_FILE, dialogs, runner
 from .matrix import MatrixLog
 from .panels import AboutPanel, CleanOptions, CleanPanel, TargetPanel
-from .widgets import (ACCENT, ACCENT_HOVER, CAPTION, INK, START, START_HOVER, STYLE, WARN, WARN_HOVER, Backdrop, ElidedLabel,
-                      Glass, ImageLabel, Pages, ProgressBar, Segments, SettingRow, Step, TileGrid, asset, button, icon, label,
-                      separator)
+from .widgets import (ACCENT, ACCENT_HOVER, CAPTION, INK, START, START_HOVER, STYLE, WARN, WARN_HOVER, Backdrop, DoneBadge,
+                      ElidedLabel, Glass, ImageLabel, Pages, ProgressBar, Segments, SettingRow, Step, TileGrid, asset, badge_icon,
+                      button, icon, label, separator)
 
 FILES, SETTINGS, LOG = range(3)                    # 右側頁面
 READING = re.compile(r"讀取資料檔（(\d+)/")          # 引擎回報的階段名稱，用來得知正在讀第幾個檔案
@@ -36,7 +36,7 @@ class RunButton(QWidget):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(12)
         self.looks = {"idle": ("開始產生", START, START_HOVER, win.start),
-                      "done": ("✓ 完成", ACCENT, ACCENT_HOVER, win.reset_progress),
+                      "done": ("完成", ACCENT, ACCENT_HOVER, win.reset_progress),
                       "failed": ("重新產生", WARN, WARN_HOVER, win.start)}
         self.phase, self.changed, self.guard = "idle", 0.0, QApplication.doubleClickInterval() / 1000
         self.run = button("", self._guarded(lambda: self.looks[self.phase][3]()))
@@ -46,6 +46,7 @@ class RunButton(QWidget):
         for b in (self.run, self.pause, self.stop):
             b.setIconSize(QSize(18, 18))
             row.addWidget(b, 1)
+        self.run.setIconSize(QSize(28, 28))
         self.paint(self.stop, WARN, WARN_HOVER)
         self.set_phase("idle")
 
@@ -61,7 +62,7 @@ class RunButton(QWidget):
                         f"QPushButton:disabled {{ background: #A9B5AF; border-color: #A9B5AF; color: white; }}")
 
     def set_phase(self, phase):
-        """idle=開始產生、running=暫停＋停止、done=✓ 完成、failed=重新產生。"""
+        """idle=開始產生、running=暫停＋停止、done=完成(附徽章)、failed=重新產生。"""
         self.phase, self.changed = phase, time.monotonic()
         running = phase == "running"
         if running:
@@ -70,11 +71,16 @@ class RunButton(QWidget):
             self.stop.setEnabled(True)
         else:
             text, color, hover, _slot = self.looks[phase]
-            self.run.setText(text)
+            self.run.setText(f" {text}" if phase == "done" else text)          # 徽章與文字之間留空
+            self.run.setIcon(badge_icon(28, "#FFFFFF", ACCENT, 0) if phase == "done" else QIcon())
             self.paint(self.run, color, hover)
         self.run.setVisible(not running)
         self.pause.setVisible(running)
         self.stop.setVisible(running)
+
+    def show_badge(self, t):
+        if self.phase == "done":
+            self.run.setIcon(badge_icon(28, "#FFFFFF", ACCENT, t))
 
     def set_paused(self, paused):
         self.pause.setText("繼續" if paused else "暫停")
@@ -183,6 +189,9 @@ class MainWindow(Backdrop):
         right.addWidget(separator())
         line, last = QHBoxLayout(), QHBoxLayout()
         self.status, self.percent, self.bar, self.note = label("", "status"), label("", "percent"), ProgressBar(), label("", "muted")
+        self.badge = DoneBadge(28, lambda t: self.run_button.show_badge(t))      # 與按鈕上的徽章同步出現
+        line.setSpacing(8)
+        line.addWidget(self.badge)
         line.addWidget(self.status, 1)
         line.addWidget(self.percent)
         self.open_link = button("開啟所在資料夾", self.open_result, "link", icon_name="folder")
@@ -390,6 +399,7 @@ class MainWindow(Backdrop):
                                             "如需套用，請改選「重建所有頁籤」。\n\n仍要繼續嗎？"):
                 return
         self.replacing = None
+        self.badge.clear()
         self.log.clear()
         self.current, self.target, self.stage, self.color = 0.0, 0.0, "準備中", ACCENT
         self.started, self.held, self.eta, self.finished = time.monotonic(), None, None, None
@@ -520,13 +530,15 @@ class MainWindow(Backdrop):
             self._append_log(f"\n[錯誤] 程式執行結束，但找不到輸出檔：{output}\n")
         warned = "⚠" in self.log.toPlainText()
         self.color, self.current, self.held = ACCENT if ok else WARN, 1.0 if ok else self.current, None
-        self._show_status("✓ 匯出完成，請查看處理記錄中的提醒（⚠）" if ok and warned else "✓ 匯出完成" if ok
+        self._show_status("匯出完成，請查看處理記錄中的提醒（⚠）" if ok and warned else "匯出完成" if ok
                           else "已停止，匯出檔沒有變更" if stopped else "未完成，請查看處理記錄", self.color, spent,
                           "100%" if ok else f"{int(self.current * 100)}%")
         self.bar.show_state(self.current, self.color)
         self.finished = output if ok else None
         self.open_link.setVisible(ok)
         self.run_button.set_phase("done" if ok else "failed")
+        if ok:
+            self.badge.play()
         self._sync()
         self._show_tiles(failed=not stopped)
         if self.content.isEnabled():
@@ -538,6 +550,7 @@ class MainWindow(Backdrop):
         QApplication.alert(self)                     # 使用者正在看其他視窗時，閃爍工作列圖示提醒
 
     def _show_idle(self):
+        self.badge.clear()
         self._show_status("就緒", percent="0%")
         self.bar.show_state(0.0)
         self.open_link.hide()

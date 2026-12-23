@@ -68,7 +68,7 @@ class Driver:
     def buttons(self):
         """執行區目前看得到的按鈕文字。"""
         r = self.win.run_button
-        return [b.text() for b in (r.run, r.pause, r.stop) if b.isVisible()]
+        return [b.text().strip() for b in (r.run, r.pause, r.stop) if b.isVisible()]
 
     def start(self):
         self.click(self.win.run_button.run)
@@ -362,7 +362,7 @@ def test_settings_reach_the_builder(ui, fake, files):
 
 
 def test_run_button_follows_the_state(ui, fake, files):
-    """v3.7：開始產生 → 暫停＋停止 → ✓ 完成(按下歸零)；失敗或停止 → 重新產生。"""
+    """v3.7：開始產生 → 暫停＋停止 → 完成(按下歸零)；失敗或停止 → 重新產生。"""
     assert ui.buttons() == ["開始產生"]
     ui.add(files[0])
     fake.go = False
@@ -371,7 +371,7 @@ def test_run_button_follows_the_state(ui, fake, files):
     assert not ui.rows()[0].remove_btn.isVisible()
     fake.go = True
     ui.finish()
-    assert ui.buttons() == ["✓ 完成"] and "✓ 匯出完成" in ui.texts() and ui.win.bar.value == 1 and not ui.win.log.isVisible()
+    assert ui.buttons() == ["完成"] and "匯出完成" in ui.texts() and ui.win.bar.value == 1 and not ui.win.log.isVisible()
     assert ui.win.open_link.isVisible() and "共用 " in ui.texts()
     ui.click(ui.win.run_button.run)
     assert ui.buttons() == ["開始產生"] and "就緒" in ui.texts() and ui.win.bar.value == 0 and not ui.win.open_link.isVisible()
@@ -471,14 +471,14 @@ def test_generate_update_and_failure(ui, tmp_path):
         beats.append(time.monotonic())
         seen.append(ui.win.current)
     assert max(y - x for x, y in zip(beats, beats[1:])) < 1.5, "v3.3：產生期間介面停住"
-    assert seen == sorted(seen) and len(set(seen)) > 5 and ui.buttons() == ["✓ 完成"]
+    assert seen == sorted(seen) and len(set(seen)) > 5 and ui.buttons() == ["完成"]
     ui.win._set_targets(None)
     ui.win.set_files([str(b)])
     ui.page(1)
     ui.click(ui.win.mode.buttons["DATA_ONLY"])
     ui.start()
     ui.finish()
-    assert ui.buttons() == ["✓ 完成"] and "增量更新" in ui.win.log.toPlainText()
+    assert ui.buttons() == ["完成"] and "增量更新" in ui.win.log.toPlainText()
     wb = openpyxl.load_workbook(ui.win.output)
     assert wb["年度目標達成"]["C22"].value == 4.6 and "2026年6月" in wb["年度目標達成"]["B2"].value
     ui.win.set_files([str(b), str(bad), str(a)])
@@ -553,7 +553,7 @@ def test_double_click_does_not_hit_the_next_button(ui, fake, files):
         ui.finish()
         r.changed = 0
         count = len(fake.calls)
-        for _ in range(2):                                  # 連按「✓ 完成」只歸零，不會再產生一次
+        for _ in range(2):                                  # 連按「完成」只歸零，不會再產生一次
             QTest.mouseClick(ui.win.childAt(at), Qt.LeftButton)
             pump(0.05)
         assert ui.buttons() == ["開始產生"] and len(fake.calls) == count
@@ -877,7 +877,7 @@ def test_slow_network_folder_does_not_freeze_the_window(ui, fake, files, close):
         pump(0.8)
     else:
         ui.finish()
-        assert ui.buttons() == ["✓ 完成"] and ui.win.content.isEnabled()
+        assert ui.buttons() == ["完成"] and ui.win.content.isEnabled()
 
 
 def test_selection_slides_to_the_new_option(ui):
@@ -937,3 +937,20 @@ def test_a_long_log_is_readable_within_a_second(ui):
     ui.win.logged.emit("".join(f"第 {i} 行\n" for i in range(500)))
     pump(1.3)
     assert not ui.win.log._starts and ui.win.log.verticalScrollBar().value() == ui.win.log.verticalScrollBar().maximum()
+
+
+def test_done_badge_draws_itself(ui, fake, files):
+    """完成徽章：出現過程會動，最後是完整的勾勾；歸零或重新產生時消失。"""
+    ui.add(files[0])
+    assert not ui.win.badge.isVisible() and ui.win.run_button.run.icon().isNull()
+    ui.start()
+    ui.finish()
+    look = lambda: (ui.win.badge.grab().toImage(), ui.win.run_button.run.icon().pixmap(28, 28).toImage())
+    early = look()
+    pump(0.8)
+    final = look()
+    assert ui.win.badge.isVisible() and all(a != b for a, b in zip(early, final))
+    white, green = QColor("white"), QColor(widgets.ACCENT)
+    assert final[0].pixelColor(12, 17) == white and final[1].pixelColor(12, 17) == green, "勾勾的轉折處"
+    ui.click(ui.win.run_button.run)
+    assert not ui.win.badge.isVisible() and ui.win.run_button.run.icon().isNull()
