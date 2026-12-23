@@ -430,6 +430,7 @@ def count_rows(path):
 
 
 BLANK = "未提供"                        # 篩選欄空白時寫入的文字；留白會比對不到「全部」，使該列從所有統計消失
+NOT_IMPORTED = "（尚未匯入）"            # 月份下拉中，還沒有資料的月份加註的文字
 NO_REASON = "（無待改善原因）"          # 沒有任何 3 分以下原因時的佔位項目
 
 
@@ -1857,24 +1858,82 @@ def main():
     # 舊版單格月份選項 → (起月, 迄月)；升級舊檔時用來轉換原本的選擇
     OLD_MONTH_PRESETS = {"Q1（1-3月）": (1, 3), "Q2（4-6月）": (4, 6), "Q3（7-9月）": (7, 9), "Q4（10-12月）": (10, 12),
                          "上半年（1-6月）": (1, 6), "下半年（7-12月）": (7, 12)}
-    MONTH_END = 13                          # 月份清單末列(M2:M13)
 
-    def write_month_list(wl):
-        """寫入起月/迄月下拉清單(M 欄，固定 1~12)；並清除舊版的季度選項與對照表(N:P 欄)。"""
-        for r in range(1, 40):
+    def write_month_list(wb_, cells, sdf):
+        """寫入各頁起月/迄月的下拉清單，並接上輸入格；FULL/DATA_ONLY 共用。cells 同 setup_month_ranges。
+        M 欄：每頁 12 列(1~12)，該頁所選年度沒有資料的月份加註「（尚未匯入）」；N 欄：已匯入的「年度-月份」。"""
+        wl = wb_["清單"]
+        for r in range(1, max(80, wl.max_row) + 1):
             for col in "MNOP":
-                wl[f"{col}{r}"] = None
-        wl["M1"] = "月份"
-        wl["M1"].font = F(9, True, WHITE); wl["M1"].fill = fill(EVA_GREEN)
-        for m in range(1, 13):
-            wl[f"M{m + 1}"] = m
-        for col in "NOP":
+                if wl[f"{col}{r}"].value is not None:
+                    wl[f"{col}{r}"] = None
+        for col, title in (("M", "月份(各頁)"), ("N", "已匯入月份")):
+            wl[f"{col}1"] = title
+            wl[f"{col}1"].font = F(9, True, WHITE); wl[f"{col}1"].fill = fill(EVA_GREEN)
+        for col in "OP":
             wl[f"{col}1"].fill = PatternFill()
+        have = sdf[["搭機年度", "搭機月份"]].drop_duplicates()
+        have = sorted((str(y), int(m)) for y, m in zip(have["搭機年度"], pd.to_numeric(have["搭機月份"], errors="coerce").fillna(0)) if m > 0)
+        for i, (y, m) in enumerate(have, 2):
+            wl[f"N{i}"] = f"{y}-{m}"
+        for lr, sn, col, row, _lo, _hi in cells:
+            ws_ = wb_[sn]
+            ci = ws_[f"{col}{row}"].column
+            end_col = get_column_letter(ci + 1)
+            ycol, lab = (end_col, "B") if sn == "互動查詢" else (col, get_column_letter(ci - 1))
+            by_year = ws_[f"{lab}{row - 1}"].value == "搭機年度"            # 年度篩選就在月份的上一列
+            yref = f"'{sn}'!${ycol}${row - 1}"
+            year = f'IF({yref}="全部","*",{yref}&"")' if by_year else '"*"'
+            top = 2 + (lr - 2) * 12
+            for m in range(1, 13):
+                wl[f"M{top + m - 1}"] = f'=IF(COUNTIF($N$2:$N${len(have) + 1},{year}&"-{m}")>0,{m},"{m}{NOT_IMPORTED}")'
+            # 原本選了尚未匯入的月份、這次已匯入 → 去掉加註
+            sel = str(ws_[f"{ycol}{row - 1}"].value) if by_year else "全部"
+            for ref in (f"{col}{row}", f"{end_col}{row}"):
+                v = str(ws_[ref].value or "")
+                if v.endswith(NOT_IMPORTED):
+                    m = int(v[:-len(NOT_IMPORTED)])
+                    if any(mm == m and sel in ("全部", y) for y, mm in have):
+                        ws_[ref].value = m
+            refs = {f"{col}{row}", f"{end_col}{row}"}
+            for dv in [d for d in ws_.data_validations.dataValidation if refs & set(str(d.sqref).split())]:
+                ws_.data_validations.dataValidation.remove(dv)
+            for ref, fmt, src, title in (
+                    (f"{col}{row}", '0"月起";0"月起";0"月起";@"起"', f"'清單'!$M${top}:$M${top + 11}", "起月"),
+                    (f"{end_col}{row}", '"至"0"月";"至"0"月";"至"0"月";"至"@',          # 迄月只列出不早於起月者
+                     f"OFFSET('清單'!$M${top},'清單'!$Q${lr}-1,0,13-'清單'!$Q${lr},1)", "迄月")):
+                cell = ws_[ref]
+                cell.number_format = fmt
+                cell.alignment = Alignment(horizontal="center", vertical="center", shrink_to_fit=True)
+                dv = DataValidation(type="list", formula1=src, allow_blank=False)
+                dv.promptTitle = title; dv.prompt = f"請點選下拉選單；全年請選 1 月起、至 12 月。{NOT_IMPORTED}＝所選年度還沒有該月資料"
+                ws_.add_data_validation(dv); dv.add(cell)
+                dim = ws_.column_dimensions[cell.column_letter]
+                dim.width = max(dim.width or 0, 15)               # 下拉選單與欄同寬，須容得下加註文字
+            a, b = f"${col}${row}", f"${end_col}${row}"
+            for ref, zc, default in ((a, "Q", 1), (b, "Z", 12)):
+                wl[f"{zc}{lr}"] = f"=IFERROR(VALUE(SUBSTITUTE('{sn}'!{ref},\"{NOT_IMPORTED}\",\"\")),{default})"
+            late = f"清單!$Q${lr}>清單!$Z${lr}"                      # 起月晚於迄月 → 紅底提醒
+            rules = [r for cf in ws_.conditional_formatting for r in cf.rules if r.formula in ([f"{a}>{b}"], [late])]
+            for rule in rules:
+                rule.formula = [late]
+            if not rules:
+                ws_.conditional_formatting.add(f"{col}{row}:{end_col}{row}", FormulaRule(
+                    formula=[late], fill=PatternFill(start_color="F7D6D4", end_color="F7D6D4", fill_type="solid"),
+                    font=Font(color="B5261E", bold=True)))
+
+    def month_cells(wb_):
+        """找出現有檔案各頁的起月/迄月輸入格(由清單 Q 欄公式得知位置)。"""
+        found = []
+        for lr in range(2, 12):
+            m = re.search(r"\('?([^'!(]+)'?!\$([A-Z]+)\$(\d+)", str(wb_["清單"][f"Q{lr}"].value or ""))
+            if m and m[1] in wb_.sheetnames:
+                found.append((lr, m[1], m[2], int(m[3]), None, None))
+        return found
 
     def setup_month_ranges(wb_, cells):
-        """將各頁月份篩選設為「起月～迄月」兩格，並讓「清單」Q/Z 欄(公式引用之起訖月)指向這兩格。
+        """將各頁月份篩選排成「起月～迄月」兩格；下拉與公式引用由 write_month_list 接上。
         cells=[(清單列號, 分頁, 起月欄, 列號, 起月, 迄月)]；迄月在起月右側一欄。FULL/DATA_ONLY 共用。"""
-        wl = wb_["清單"]
         for lr, sn, col, row, lo, hi in cells:
             ws_ = wb_[sn]
             ci = ws_[f"{col}{row}"].column
@@ -1892,27 +1951,11 @@ def main():
                         ws_[f"{end_col}{r}"].border = box(EVA_GOLD, "medium")
                         ws_.merge_cells(f"{col}{r}:{end_col}{r}")
                     r += 1
-            for dv in [d for d in ws_.data_validations.dataValidation
-                       if f"{col}{row}" in str(d.sqref).split() or f"{end_col}{row}" in str(d.sqref).split()]:
-                ws_.data_validations.dataValidation.remove(dv)
-            a, b = f"${col}${row}", f"${end_col}${row}"
-            first = f"MAX(1,N({a}))"
-            for ref, val, fmt, src, title in (
-                    (f"{col}{row}", lo, '0"月起"', f"'清單'!$M$2:$M${MONTH_END}", "起月"),
-                    (f"{end_col}{row}", hi, '"至"0"月"',          # 迄月只列出不早於起月者
-                     f"OFFSET('清單'!$M$1,{first},0,{MONTH_END}-{first},1)", "迄月")):
+            for ref, val in ((f"{col}{row}", lo), (f"{end_col}{row}", hi)):
                 cell = ws_[ref]
-                cell.value = val; cell.number_format = fmt
+                cell.value = val
                 cell.font = F(11 if sn == "互動查詢" else 9, True, BLACK)
-                cell.alignment = C; cell.fill = fill(INPUT_FILL); cell.border = box(EVA_GOLD, "medium")
-                dv = DataValidation(type="list", formula1=src, allow_blank=False)
-                dv.promptTitle = title; dv.prompt = "請點選下拉選單；全年請選 1 月起、至 12 月"
-                ws_.add_data_validation(dv); dv.add(cell)
-            ws_.conditional_formatting.add(f"{col}{row}:{end_col}{row}", FormulaRule(   # 起月晚於迄月 → 紅底提醒
-                formula=[f"{a}>{b}"], fill=PatternFill(start_color="F7D6D4", end_color="F7D6D4", fill_type="solid"),
-                font=Font(color="B5261E", bold=True)))
-            wl[f"Q{lr}"] = f"=IF(ISNUMBER('{sn}'!{a}),'{sn}'!{a},1)"
-            wl[f"Z{lr}"] = f"=IF(ISNUMBER('{sn}'!{b}),'{sn}'!{b},12)"
+                cell.fill = fill(INPUT_FILL); cell.border = box(EVA_GOLD, "medium")
 
     def old_month_cells(wb_):
         """找出舊版檔案的單格月份篩選(由清單 Q 欄的查表公式得知位置)，並換算原本選擇的起訖月。"""
@@ -2278,12 +2321,15 @@ def main():
                 print("　⚠ 出現新的待改善原因，『原因解析』等分頁尚未納入；請以 FULL(重建所有頁籤)重新產生一次。")
             # (4) 月份清單與起訖月篩選(舊版單格月份一併轉換)、連動清單，以及引用它們的查表公式範圍
             _month_cells = old_month_cells(wb)
-            write_month_list(wl)
             if _month_cells:
                 for _sn in {c[1] for c in _month_cells}:
                     split_grouped_columns(wb[_sn])
                 setup_month_ranges(wb, _month_cells)
                 print("　已將各分頁的月份篩選改為「起月～迄月」。")
+            _month_cells = _month_cells or month_cells(wb)
+            for _sn in {c[1] for c in _month_cells}:
+                split_grouped_columns(wb[_sn])
+            write_month_list(wb, _month_cells, _comb_sat)
             _n_regions, _n_cities = write_linked_lists(wb, wl, _comb_sat, LISTS)
             for _col, _pat, _rng in (("AK", r"\$F\$3:\$F\$\d+", f"$F$3:$F${2 + _n_regions}"),
                                      ("AK", r"\$E\$3:\$E\$\d+", f"$E$3:$E${2 + _n_cities}")):
@@ -2295,7 +2341,6 @@ def main():
             _new_end = {get_column_letter(j): len(LISTS[key]) + 1
                         for j, key in enumerate(_list_cols, 1)}
             _new_end["R"] = len(REASON_LIST) + 1
-            _new_end["M"] = MONTH_END
             for ws_any in wb.worksheets:
                 dvs = getattr(ws_any, "data_validations", None)
                 if not dvs:
@@ -2463,7 +2508,6 @@ def main():
 
     # ====== 搭機月份「起月～迄月」範圍篩選 ==========================================
     # 各頁以兩格選擇起月與迄月，月份篩選一律視為「介於 起月～迄月」之數值範圍。
-    write_month_list(ws_list)
     # 各頁(含互動查詢)之「起訖月」查找格：Q=起月, Z=迄月(輸入格與公式由 setup_month_ranges 設定)
     _MONTH_LH = {}                          # 索引(各頁 crit_col / "互動查詢") -> (起月參照, 迄月參照)
     _mlh_row = [1]
@@ -3048,6 +3092,7 @@ def main():
     wb._sheets.sort(key=lambda s: order.index(s.title))
 
     setup_month_ranges(wb, _month_cells)
+    write_month_list(wb, _month_cells, sat)
     fit_columns(wb, REASON_LIST, sat, rsn)
     add_title_logos(wb)
     wb.active = wb.sheetnames.index("互動查詢")

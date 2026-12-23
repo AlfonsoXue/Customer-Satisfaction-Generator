@@ -388,7 +388,7 @@ def test_start_month_after_end_month_is_highlighted(build, recalc):
     wb = openpyxl.load_workbook(out)
     probes = {ws.title: (ws.title, f"IF({r.formula[0]},1,0)") for ws in wb
               for rs in ws.conditional_formatting._cf_rules.values() for r in rs
-              if r.formula and re.fullmatch(r"\$[A-Z]+\$\d+[<>]\$[A-Z]+\$\d+", r.formula[0])}
+              if r.formula and re.fullmatch(r"清單!\$Q\$\d+>清單!\$Z\$\d+", r.formula[0])}
     assert probes.keys() == PAGES.keys()
     cases = [Case(out, filter_cells(wb, {"月份": m})[0], probes) for m in ((9, 3), (3, 9), (5, 5))]
     assert [set(got.values()) for _, got in recalc(cases)] == [{1}, {0}, {0}]

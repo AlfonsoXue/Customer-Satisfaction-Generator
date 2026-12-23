@@ -132,10 +132,15 @@ def test_card_order_everywhere(build):
 
 
 def test_month_filters_start_as_whole_year_with_numeric_months(build):
-    """v2.7/v2.11：月份選項必須是數值 1~12，否則與明細的數值月份比對不到。"""
-    s = kit.structure(build(random_surveys(1, 20, months=(2, 11))))
-    months = [k for k, v in s["下拉"].items() if v == list(range(1, 13))]
-    assert len(months) == 5 and all(type(m) is int for m in s["下拉"][months[0]])
+    """v2.7/v2.11：預設 1~12 月且為數值，否則與明細的數值月份比對不到。"""
+    out = build(random_surveys(1, 20, months=(2, 11)))
+    wb = openpyxl.load_workbook(out)
+    cells = {"互動查詢": "C8 D8", "問卷項目總覽": "K5 L5", "交叉分析": "J5 K5", "城市排行": "L5 M5", "原因解析": "H6 I6"}
+    for page, refs in cells.items():
+        a, b = refs.split()
+        assert (wb[page][a].value, wb[page][b].value) == (1, 12), page
+        used = {c for d in wb[page].data_validations.dataValidation for c in str(d.sqref).split() if "$M$" in d.formula1}
+        assert used == {a, b}, page
 
 
 def test_titles_show_period(build):
