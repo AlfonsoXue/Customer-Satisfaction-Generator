@@ -98,6 +98,32 @@ def write_export(path, surveys, preface=(), qtext=None, extra_blank_col=False):
     return str(path)
 
 
+def write_new_export(path, surveys, preface=("CONFIDENTIAL", "Do not copy"), wrong_link="10", basics=None):
+    """寫出 2026/12 起的新版匯出格式：旅客資料獨立成頁籤，數字多為文字；「滿意度題目題號」刻意填錯。"""
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    sat, rsn = raw_rows(surveys)
+    number = {v: k for k, v in QTEXT.items()}
+    text = lambda v: None if v is None else str(v)
+    pages = [("基本資料頁籤", ["問卷編號", "性別", "會員卡號", "會員卡別", "國籍", "搭機年度", "搭機月份", "搭機日期", "班機編號", "機型", "艙等",
+                         "座位號碼", "起飛城市", "抵達城市", "中文姓名", "英文姓名", "年齡", "填答來源", "填寫日期"],
+              [{**{k: text(v) for k, v in s["key"].items()}, "問卷編號": s["key"]["問卷編號"], "會員卡號": "3300000001",
+                "搭機日期": "01", "座位號碼": "12A", "中文姓名": "王小明", "英文姓名": "WANG HSIAOMING", "抵達城市": "TPE"} for s in (surveys if basics is None else basics)]),
+             (SAT_SHEET, ["問卷編號", "題號", "題目", "分數"], [{**r, "題號": text(r["題號"]), "分數": text(r["分數"])} for r in sat]),
+             (RSN_SHEET, ["問卷編號", "滿意度題目題號", "非滿意度題號", "題目", "選項"],
+              [{**r, "滿意度題目題號": wrong_link, "非滿意度題號": text(number[r["關聯滿意度題目"]]), "題目": "If you rated ..."} for r in rsn]),
+             ("填答題(Free Format)", ["問卷編號", "滿意度題目題號", "填答題題號", "意見欄位"], [])]
+    for name, cols, rows in pages:
+        ws = wb.create_sheet(name)
+        for line in preface:
+            ws.append([line])
+        ws.append(cols)
+        for row in rows:
+            ws.append([row.get(c) for c in cols])
+    wb.save(path)
+    return str(path)
+
+
 # ============================ 執行引擎 ============================
 def git_show(rev, name="build_dashboard.py"):
     """取得某版本的檔案內容；沒有 git 或該版本時回傳 None(測試據此略過)。"""

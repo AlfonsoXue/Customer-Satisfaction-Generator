@@ -459,6 +459,57 @@ def survey_ids(series):
     return series.astype(str).str.replace(r"\.0$", "", regex=True).where(series.notna(), "")
 
 
+# 匯出檔的旅客欄位(舊版每列皆有；新版只在「基本資料」頁籤)。前者為統計必要欄位
+BASICS = ["會員卡別", "國籍", "搭機年度", "搭機月份", "班機編號", "機型", "艙等", "起飛城市", "填答來源", "性別"]
+PASSENGER = ["問卷編號", "性別", "會員卡號", "會員卡別", "國籍", "搭機年度", "搭機月份", "搭機日期", "班機編號", "機型", "艙等", "座位號碼",
+             "起飛城市", "抵達城市", "關聯航段DEP", "關聯航段ARR", "中文姓名", "英文姓名", "年齡", "填答來源", "填寫日期"]
+
+
+def join_basics(name, base, sat, rsn):
+    """新版匯出檔(旅客資料獨立成「基本資料」頁籤)→ 與舊版相同欄位、順序與寫法的 (滿意度, 非滿意度)，以問卷編號合併。
+    原因以「非滿意度題號」對應項目(「滿意度題目題號」可能誤植，不採用)；新版沒有的細項欄位留空。"""
+    def tidy(df, title, need, extra=()):
+        df = df.rename(columns=lambda c: str(c).strip())
+        lack = [c for c in need if c not in df.columns]
+        if lack:
+            raise RuntimeError(f"檔案「{name}」的『{title}』頁籤缺少欄位：{'、'.join(lack)}。\n　→ 請確認匯出檔沒有修改過標題列。")
+        df = df.reindex(columns=[*need, *extra])
+        return df[df[need].notna().any(axis=1)].assign(_id=lambda d: survey_ids(d["問卷編號"].map(
+            lambda v: v.strip() if isinstance(v, str) else v)))
+
+    def numbers(df, *cols):
+        """舊版以數字存放、新版以文字存放的欄位轉為數字；混有其他內容的欄位保留原樣。"""
+        for c in cols:
+            num = pd.to_numeric(df[c], errors="coerce")
+            if num.notna().equals(df[c].notna()):
+                df = df.assign(**{c: num})
+        return df
+
+    base = tidy(base, "基本資料", ["問卷編號", *BASICS], [c for c in PASSENGER[1:] if c not in BASICS])
+    base = base[base["_id"] != ""].drop_duplicates("_id")
+    sat = tidy(sat, "滿意度題目", ["問卷編號", "題號", "題目", "分數"])
+    rsn = tidy(rsn, "非滿意度題目", ["問卷編號", "非滿意度題號", "題目", "選項"])
+    if not len(sat):
+        raise RuntimeError(f"檔案「{name}」的『滿意度題目』頁籤沒有任何評分。\n"
+                           "　→ 請重新匯出，並確認已包含滿意度題目與全部題目後再匯入。")
+    print(f"　🔗 「{name}」為新版匯出格式：已用問卷編號合併基本資料（{len(base):,} 份問卷）")
+    lost = int((~sat["_id"].isin(base["_id"])).sum()), int((~rsn["_id"].isin(base["_id"])).sum())
+    if any(lost):
+        print(f"　⚠ 「{name}」有評分 {lost[0]:,} 列、原因 {lost[1]:,} 列的問卷編號不在基本資料中，無法得知班機與月份，已略過。")
+    base = numbers(base, "會員卡號", "搭機年度", "搭機月份", "搭機日期")
+    base = base.assign(關聯航段DEP=base["起飛城市"], 關聯航段ARR=base["抵達城市"]).drop(columns="問卷編號")
+    sat = numbers(sat, "題號")
+    sat["分數"] = sat["分數"].where(sat["分數"].isna(), survey_ids(sat["分數"])).astype(object)      # 舊版的分數為文字
+    rsn = numbers(rsn.rename(columns={"非滿意度題號": "題號"}), "題號")
+    sat, rsn = (d.assign(_q=pd.to_numeric(d["題號"], errors="coerce")) for d in (sat, rsn))
+    rated = sat.drop_duplicates(["_id", "_q"])[["_id", "_q", "分數"]].rename(columns={"分數": "關聯滿意度分數"})
+    rsn = numbers(rsn.merge(rated, on=["_id", "_q"], how="left"), "關聯滿意度分數")
+    rsn["關聯滿意度題目"] = rsn["_q"].map(sat[sat["題目"].notna()].drop_duplicates("_q").set_index("_q")["題目"])
+    return (sat.merge(base, on="_id").reindex(columns=[*PASSENGER, "題號", "題目", "分數"]),
+            rsn.merge(base, on="_id").reindex(columns=[*PASSENGER, "題號", "關聯滿意度題目", "關聯滿意度分數", "題目", "選項",
+                                                       *(f"細項{i}{c}" for i in (1, 2) for c in ("題號", "題目", "選項"))]))
+
+
 def _like_formula(value):
     """openpyxl 會當成公式或錯誤值、但在本報表中一定是文字的內容。"""
     return isinstance(value, str) and value[:1] in "=#" and value != ""
@@ -1046,7 +1097,7 @@ def main():
     # 自動偵測標題列用的「已知欄名」(出現足夠多即視為標題列)
     _KNOWN_HEADERS = {"問卷編號", "會員卡別", "國籍", "搭機年度", "搭機月份", "班機編號",
                       "機型", "艙等", "起飛城市", "填答來源", "性別", "構面", "服務項目",
-                      "題號", "分數", "關聯滿意度分數", "選項", CLEAN_QCOL}
+                      "題號", "分數", "關聯滿意度分數", "選項", "滿意度題目題號", "非滿意度題號", CLEAN_QCOL}
 
     def _find_qcol(df, qcol):
         target = str(qcol).strip()
@@ -1398,6 +1449,13 @@ def main():
                 header_row = i
         return header_row, watermark
 
+    def _basics_sheet(rp):
+        """新版匯出檔的旅客資料頁籤名稱；舊版沒有此頁籤，回傳 None。"""
+        try:
+            return next((n for n in _sheet_parts(_open_zip(rp, os.path.getmtime(rp))) if "基本資料" in n), None)
+        except Exception:                                 # 非 xlsx 或毀損：由後續讀取回報
+            return None
+
     def _auto_plan(rp, name):
         """自動判定某檔是否需要清理，以及兩個工作表的標題列。
         回傳 (need_clean, hdr_sat, hdr_rsn)。"""
@@ -1451,8 +1509,13 @@ def main():
                     _do_clean, _hdr1, _hdr2 = True, CLEAN_HEADER, CLEAN_HEADER
                 else:
                     _do_clean, _hdr1, _hdr2 = False, 0, 0
+                _base = _basics_sheet(_rp)
+                if _base:                          # 新版格式：各頁籤標題列一律自動判定
+                    _hdr0, _hdr1, _hdr2 = (_detect_sheet(_rp, _s)[0] or 0 for _s in (_base, SAT_SHEET, RSN_SHEET))
                 _d1 = _read_sheet(_rp, _name, SAT_SHEET, header=_hdr1)
                 _d2 = _read_sheet(_rp, _name, RSN_SHEET, header=_hdr2)
+                if _base and "搭機年度" not in [str(_c).strip() for _c in _d1.columns]:
+                    _d1, _d2 = join_basics(_name, _read_sheet(_rp, _name, _base, header=_hdr0), _d1, _d2)
                 if _do_clean:
                     _b1, _b2 = len(_d1), len(_d2)
                     _d1, _d2 = _clean_df(_d1), _clean_df(_d2)
