@@ -1,4 +1,4 @@
-# EVA 旅客滿意度互動儀表板 — 桌面版使用與打包說明 (v4.0.0-beta5)
+# EVA 旅客滿意度互動儀表板 — 桌面版使用與打包說明 (v4.0.0-beta6)
 
 長榮航空 運航管理部 客運運務課
 將問卷原始匯出檔（`DataExport*.xlsx`）轉成具「資料驗證下拉、依區域連動、交叉分析、原因解析」的互動 Excel 儀表板。
@@ -11,7 +11,7 @@
 | 檔案 | 必要 | 用途 |
 |---|:--:|---|
 | `EVA_儀表板GUI.py` | ✔ | 執行的主程式 |
-| `eva_gui/`（整個資料夾） | ✔ | 操作介面：`window.py` 主視窗、`panels.py` 設定面板、`widgets.py` 元件與樣式、`dialogs.py` 訊息框、`runner.py` 執行與停止、`assets/` 圖片與圖示 |
+| `eva_gui/`（整個資料夾） | ✔ | 操作介面：`window.py` 主視窗、`panels.py` 設定面板、`widgets.py` 元件與樣式、`matrix.py` 處理記錄的代碼瀑布效果、`dialogs.py` 訊息框、`runner.py` 執行與停止、`assets/` 圖片與圖示 |
 | `build_dashboard.py` | ✔ | 建表引擎（GUI 內部直接呼叫，**檔名不可改**） |
 | `EVA_Dashboard.spec` | 打包時 | PyInstaller 打包設定 |
 | `eva.ico` | 打包時 | 產生 .exe 的圖示（地球圖標） |

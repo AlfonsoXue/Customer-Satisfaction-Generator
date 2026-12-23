@@ -11,10 +11,11 @@ from dataclasses import asdict
 
 from PySide6.QtCore import QEventLoop, QLibraryInfo, QSize, Qt, QTimer, QTranslator, Signal
 from PySide6.QtGui import QIcon, QTextCursor
-from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QPlainTextEdit, QScrollArea, QVBoxLayout,
+from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QScrollArea, QVBoxLayout,
                                QWidget)
 
 from . import APP_DATE, APP_DEPT, APP_SUBTITLE, APP_TITLE, APP_VER, OUTPUT_FILE, dialogs, runner
+from .matrix import MatrixLog
 from .panels import AboutPanel, CleanOptions, CleanPanel, TargetPanel
 from .widgets import (ACCENT, ACCENT_HOVER, CAPTION, INK, START, START_HOVER, STYLE, WARN, WARN_HOVER, Backdrop, ElidedLabel,
                       Glass, ImageLabel, Pages, ProgressBar, Segments, SettingRow, Step, TileGrid, asset, button, icon, label,
@@ -170,7 +171,7 @@ class MainWindow(Backdrop):
         top.addWidget(self.clear_btn)
         top.addWidget(self.add_btn)
         right.addLayout(top)
-        self.grid, self.log = TileGrid(), QPlainTextEdit(readOnly=True)
+        self.grid, self.log = TileGrid(), MatrixLog()
         self.pages = Pages()
         self.scroll = self._scrolling(self.grid)
         self.settings_scroll = self._scrolling(self._settings_page())
@@ -473,13 +474,7 @@ class MainWindow(Backdrop):
         self.target, self.stage = max(self.target, ratio), stage
 
     def _append_log(self, text):
-        bar = self.log.verticalScrollBar()
-        follow = bar.value() >= bar.maximum()        # 使用者往上捲看舊記錄時不拉回最底
-        cursor = QTextCursor(self.log.document())    # 另用游標，不影響使用者選取的文字
-        cursor.movePosition(QTextCursor.End)
-        cursor.insertText(text)
-        if follow:
-            bar.setValue(bar.maximum())
+        self.log.append_log(text)
 
     def _tick(self):
         """執行中持續更新進度、時間與動畫。依實際間隔計算，電腦忙碌時速度也一致。"""

@@ -17,7 +17,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QWidget  # noqa: E402
 
 sys.path.insert(0, str(kit.ROOT))
-from eva_gui import dialogs, panels, runner, widgets, window  # noqa: E402
+from eva_gui import dialogs, matrix, panels, runner, widgets, window  # noqa: E402
 
 pytestmark = pytest.mark.gui
 
@@ -904,3 +904,36 @@ def test_selection_slides_to_the_new_option(ui):
     ui.page(0)
     seg.buttons["force"].click()                            # 看不見時直接就位
     assert seg.slider.x() == seg.buttons["force"].geometry().x()
+
+
+def test_log_shows_code_rain_and_decodes_new_lines(ui):
+    """處理記錄的瀑布效果：會動、新記錄先是代碼再變成文字；內容自始就是完整原文，看不見時不耗資源。"""
+    log = ui.win.log
+    ui.win.logged.emit("先前的記錄\n")
+    assert not log.timer.isActive() and not log._starts
+    ui.click(ui.win.log_btn)
+    assert log.timer.isActive() and log._starts
+    pump(1.2)
+    assert not log._starts, "解碼後不再覆蓋文字"
+    before = log.viewport().grab().toImage()
+    pump(0.4)
+    assert before != log.viewport().grab().toImage()
+    log.rain.paint = lambda *a: None                        # 只留文字，檢查覆蓋與顏色
+    ui.win.logged.emit("一般記錄 ABCDEFG\n　⚠ 提醒\n[錯誤] 壞掉了\n")
+    assert "一般記錄 ABCDEFG\n　⚠ 提醒\n[錯誤] 壞掉了" in log.toPlainText()
+    hidden = log.viewport().grab().toImage()
+    pump(1.2)
+    shown = log.viewport().grab().toImage()
+    assert hidden != shown and shown == log.viewport().grab().toImage()
+    colours = {shown.pixelColor(x, y).name().upper() for x in range(shown.width()) for y in range(min(120, shown.height()))}
+    assert {matrix.BACK, matrix.TEXT, matrix.WARNING, matrix.ERROR} <= colours
+    ui.click(ui.win.log_btn)
+    assert not log.timer.isActive()
+
+
+def test_a_long_log_is_readable_within_a_second(ui):
+    """一次出現大量記錄(如失敗時自動開啟)也要很快就能閱讀。"""
+    ui.win.show_log(True)
+    ui.win.logged.emit("".join(f"第 {i} 行\n" for i in range(500)))
+    pump(1.3)
+    assert not ui.win.log._starts and ui.win.log.verticalScrollBar().value() == ui.win.log.verticalScrollBar().maximum()

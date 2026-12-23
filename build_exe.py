@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 REQUIRED = ["EVA_儀表板GUI.py", "build_dashboard.py", "EVA_Dashboard.spec", "eva.ico",
-            *(f"eva_gui/{f}" for f in ("__init__.py", "window.py", "panels.py", "widgets.py", "dialogs.py", "runner.py")),
+            *(f"eva_gui/{f}" for f in ("__init__.py", "window.py", "panels.py", "widgets.py", "matrix.py", "dialogs.py", "runner.py")),
             *(f"eva_gui/assets/{f}" for f in ("background.jpg", "icon.png", "logo.png")),
             *(f"eva_gui/assets/{f}.svg" for f in ("alert", "check", "clean", "file", "folder", "info", "loader", "log", "mode", "out",
                                                   "pause", "plus", "stop", "target", "x"))]

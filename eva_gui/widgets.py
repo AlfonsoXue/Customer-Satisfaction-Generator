@@ -50,8 +50,6 @@ QFrame#segments {{ background: rgba(11, 59, 42, 28); border: none; border-radius
 QPushButton[role="segment"] {{ border: none; min-height: 30px; max-height: 30px; padding: 0; }}
 QLineEdit {{ background: white; border: 1px solid #C9D3CE; border-radius: 8px; min-height: 30px; padding: 0 8px; }}
 QLineEdit:focus {{ border: 1px solid {ACCENT}; }}
-QPlainTextEdit {{ background: rgba(255, 255, 255, 200); border: 1px solid rgba(0, 60, 40, 36); border-radius: 12px; font-size: 12px;
-    padding: 6px; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 0; }}
 QScrollBar::handle:vertical {{ background: rgba(11, 59, 42, 80); border-radius: 4px; min-height: 30px; }}
 QScrollBar::handle:vertical:hover {{ background: rgba(11, 59, 42, 130); }}
