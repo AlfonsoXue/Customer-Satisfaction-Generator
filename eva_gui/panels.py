@@ -9,7 +9,7 @@ from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit,
                                QVBoxLayout, QWidget)
 
-from . import APP_DATE, APP_DEPT, APP_SUBTITLE, APP_TITLE, APP_VER, dialogs
+from . import APP_DATE, APP_DEPT, APP_SUBTITLE, APP_TITLE, APP_VER, CLEAN_DIR, dialogs
 from .runner import app_dir
 from .widgets import ImageLabel, button, label, separator
 
@@ -23,8 +23,7 @@ class CleanOptions:
     subitems: bool = False
     password: str = ""                             # 檔案開啟密碼(常為人事代號)；不存檔
     save: bool = True                              # 清理後另存一份；檔名為「全球顧客滿意度 (MMMYYYY)_cleaned.xlsx」
-    savedir: str = (r"\\omdfile\omd\PMS\17.WS服務檢討會-顧客滿意度與OCSS"
-                    r"\01 全球滿意度彙整\01 顧客滿意度統計\滿意度資料庫\RAW DATA")
+    savedir: str = CLEAN_DIR
 
 
 class Panel(QWidget):

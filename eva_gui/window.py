@@ -14,7 +14,7 @@ from PySide6.QtGui import QIcon, QTextCursor
 from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QPlainTextEdit, QScrollArea, QVBoxLayout,
                                QWidget)
 
-from . import APP_DATE, APP_DEPT, APP_SUBTITLE, APP_TITLE, APP_VER, dialogs, runner
+from . import APP_DATE, APP_DEPT, APP_SUBTITLE, APP_TITLE, APP_VER, OUTPUT_FILE, dialogs, runner
 from .panels import AboutPanel, CleanOptions, CleanPanel, TargetPanel
 from .widgets import (ACCENT, ACCENT_HOVER, CAPTION, INK, START, START_HOVER, STYLE, WARN, WARN_HOVER, Backdrop, ElidedLabel,
                       Glass, ImageLabel, Pages, ProgressBar, Segments, SettingRow, Step, TileGrid, asset, button, icon, label,
@@ -89,7 +89,7 @@ class MainWindow(Backdrop):
     def __init__(self):
         super().__init__()
         self.files, self.targets, self.clean = [], None, CleanOptions()
-        self.output = os.path.join(runner.app_dir(), "EVA_旅客滿意度互動分析.xlsx")
+        self.output = OUTPUT_FILE
         self.running, self.finished, self.control, self.closing = False, None, None, False
         self.current, self.target, self.stage, self.color = 0.0, 0.0, "", ACCENT
         self.started, self.held, self.eta = 0.0, None, None        # held：按下暫停的時間；None=未暫停

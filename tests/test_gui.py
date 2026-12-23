@@ -794,3 +794,35 @@ def test_page_switching_leaves_nothing_behind(ui):
     pump(0.4)
     assert not ui.win.pages.findChildren(QPropertyAnimation)
     assert all(ui.win.pages.widget(i).graphicsEffect() is None for i in range(3))
+
+
+def test_default_locations(app):
+    """匯出檔與清理檔預設放在公司共用的滿意度資料庫。"""
+    base = r"\\omdfile\omd\PMS\17.WS服務檢討會-顧客滿意度與OCSS\01 全球滿意度彙整\01 顧客滿意度統計\滿意度資料庫"
+    win = window.MainWindow()
+    assert win.output == base + r"\EVA_旅客滿意度互動分析.xlsx" and win.clean.savedir == base + r"\RAW DATA"
+    win.deleteLater()
+
+
+def test_unusable_output_is_reported_before_the_work(ui, monkeypatch, tmp_path):
+    """沒連上公司網路、匯出檔被別人開啟：開始時就說明原因，不可處理完才失敗。"""
+    ui.add(kit.write_export(tmp_path / "a.xlsx", kit.random_surveys(1, 50)))
+    ui.win.output = str(tmp_path / "沒有這個資料夾" / "報表.xlsx")
+    ui.start()
+    ui.finish(20)
+    log = ui.win.log.toPlainText()
+    assert ui.buttons() == ["重新產生"] and "公司網路" in log and "讀取" not in log
+    assert not (tmp_path / "沒有這個資料夾").exists()
+    locked = tmp_path / "報表.xlsx"
+    locked.write_bytes(b"old")
+    real = open
+
+    def busy(path, mode="r", *a, **k):
+        if str(path) == str(locked) and mode != "rb":
+            raise PermissionError(13, "in use")
+        return real(path, mode, *a, **k)
+    monkeypatch.setattr(runner, "open", busy, raising=False)
+    ui.win.output = str(locked)
+    ui.start()
+    ui.finish(20)
+    assert "Excel 開啟" in ui.win.log.toPlainText() and locked.read_bytes() == b"old"

@@ -65,6 +65,20 @@ class RunControl:
         return self.stop_at is not None and not self.writing and time.monotonic() - self.stop_at > self.FORCE_AFTER
 
 
+def check_output(path):
+    """開始前先確認匯出位置可用，避免處理完才發現無法存檔。只檢查，不建立也不改動任何檔案。"""
+    folder = os.path.dirname(os.path.abspath(path))
+    if not os.path.isdir(folder):
+        raise RuntimeError(f"找不到匯出資料夾：{folder}\n請確認已連上公司網路，或到「確認設定」變更匯出檔的位置。")
+    if os.path.exists(path):
+        try:
+            with open(path, "r+b"):
+                pass
+        except OSError:
+            raise RuntimeError(f"無法寫入匯出檔：{path}\n可能有人正以 Excel 開啟，或您沒有寫入權限。"
+                               "請關閉檔案後再試，或變更匯出檔的位置。") from None
+
+
 def run_build(input_files, output_file, update_mode, clean="auto", clean_opts=None, log_cb=lambda s: None,
               targets=None, progress_cb=lambda ratio, stage: None, control=None):
     """在獨立程序中執行建表引擎，等待完成；失敗時丟出 RuntimeError。全程不佔用介面，畫面可持續更新。
@@ -73,6 +87,7 @@ def run_build(input_files, output_file, update_mode, clean="auto", clean_opts=No
     targets：自訂目標值 {年度: [各項目目標值]}(順序同引擎 YEAR_ITEMS；未列出的年度不變)；None=使用引擎預設。
     progress_cb(整體比例 0~1, 階段名稱)：進度回報。
     control(RunControl)：供介面暫停或停止；停止時丟出 RunStopped。"""
+    check_output(output_file)
     import build_dashboard                       # 載入較久，按下開始後才匯入
     o = clean_opts or {}
     env = {                                      # 只傳給子程序，密碼不會留在本程式的環境變數；None=移除該變數
