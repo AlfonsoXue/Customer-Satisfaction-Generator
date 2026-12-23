@@ -30,6 +30,7 @@ REPO = Path(__file__).resolve().parent.parent
 ROOT = Path(os.environ.get("EVA_TEST_ROOT") or REPO)
 ENGINE = ROOT / "build_dashboard.py"
 GUI = ROOT / "EVA_儀表板GUI.py"
+RUNNER = ROOT / "eva_gui" / "runner.py"                # 介面中負責執行引擎的部分，不需要介面套件
 
 SAT_SHEET = "滿意度題目(Satisfaction Question)"
 RSN_SHEET = "非滿意度題目(Non Satisfaction Questio"

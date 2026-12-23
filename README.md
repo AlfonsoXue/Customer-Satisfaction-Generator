@@ -1,14 +1,17 @@
-# EVA 旅客滿意度互動儀表板 — 桌面版使用與打包說明 (v3.7.0)
+# EVA 旅客滿意度互動儀表板 — 桌面版使用與打包說明 (v4.0.0-beta)
 
 長榮航空 運航管理部 客運運務課
 將問卷原始匯出檔（`DataExport*.xlsx`）轉成具「資料驗證下拉、依區域連動、交叉分析、原因解析」的互動 Excel 儀表板。
 
 ---
 
+> **PySide6 測試版**：操作視窗改以 PySide6（Qt）重寫，報表引擎與正式版 v3.7.0 相同，產生的報表內容一致。
+
 ## 一、檔案清單（請全部放在同一資料夾）
 | 檔案 | 必要 | 用途 |
 |---|:--:|---|
-| `EVA_儀表板GUI.py` | ✔ | 圖形介面前端（執行的主程式） |
+| `EVA_儀表板GUI.py` | ✔ | 執行的主程式 |
+| `eva_gui/`（整個資料夾） | ✔ | 操作介面：`window.py` 主視窗、`panels.py` 設定面板、`widgets.py` 元件與樣式、`dialogs.py` 訊息框、`runner.py` 執行與停止、`assets/` 圖片 |
 | `build_dashboard.py` | ✔ | 建表引擎（GUI 內部直接呼叫，**檔名不可改**） |
 | `EVA_Dashboard.spec` | 打包時 | PyInstaller 打包設定 |
 | `eva.ico` | 打包時 | 產生 .exe 的圖示（地球圖標） |
@@ -26,9 +29,9 @@ python EVA_儀表板GUI.py
 ```
 （認不得 `python` 時改用 `py EVA_儀表板GUI.py`）
 
-需先安裝套件（僅這台）：
+需要 Python 3.10 以上，並先安裝套件（僅這台）：
 ```
-pip install pandas openpyxl==3.1.5 pillow msoffcrypto-tool pywin32 customtkinter==6.0.0
+pip install pandas openpyxl==3.1.5 pillow msoffcrypto-tool pywin32 PySide6-Essentials==6.12.1
 ```
 （`msoffcrypto-tool`：解開有密碼的檔案；`pywin32`：透過本機 Excel 解除權限保護，僅 Windows 可用）
 
@@ -92,7 +95,7 @@ pip install pandas openpyxl==3.1.5 pillow msoffcrypto-tool pywin32 customtkinter
 ---
 
 ## 四、打包成單機免安裝 .exe
-把 `EVA_儀表板GUI.py`、`build_dashboard.py`、`EVA_Dashboard.spec`、`eva.ico`、`build_exe.bat`、`build_exe.py` 放同一資料夾，**雙擊 `build_exe.bat`**。
+把 `EVA_儀表板GUI.py`、`eva_gui` 資料夾、`build_dashboard.py`、`EVA_Dashboard.spec`、`eva.ico`、`build_exe.bat`、`build_exe.py` 放同一資料夾，**雙擊 `build_exe.bat`**。
 或手動執行（請用「模組」形式，避免 PATH 問題）：
 ```
 python -m PyInstaller --noconfirm EVA_Dashboard.spec
@@ -101,10 +104,8 @@ python -m PyInstaller --noconfirm EVA_Dashboard.spec
 
 ### 更換圖示
 - **.exe 圖示**：只吃 `.ico`。換圖時把新 `.ico` 放同資料夾，改 `EVA_Dashboard.spec` 內 `icon='你的檔.ico'`。
-- **視窗／工作列圖示**：程式內已用內嵌地球 PNG（`EVA_ICON_B64`）並設定 Windows AppUserModelID，與 exe 圖示一致；
-  視窗右上角另顯示整條去背 EVA logo。
-
-- **主畫面背景照片**：內嵌於 `BACKGROUND_B64`；濃淡可調整 `WATERMARK_OPACITY`（照片）與 `CARD_OPACITY`（卡片白底）。
+- **視窗／工作列圖示**、右上角 logo、背景照片：直接替換 `eva_gui/assets/` 內的同名圖片。
+- **背景照片濃淡**：在 `eva_gui/widgets.py` 調整 `WATERMARK_OPACITY`（照片）與 `CARD_OPACITY`（卡片白底）。
 
 ### 常見訊息
 - 打包過程出現 `No module named 'pytest'` 等 **WARNING** 屬正常（測試模組未納入），不影響成品。
@@ -141,9 +142,12 @@ python build_dashboard.py
 
 ## 七、開發者：測試與基準測試
 ```
-pip install pytest pytest-xdist hypothesis
+pip install pytest pytest-xdist hypothesis pyinstaller
 python -m pytest tests -n 3                              REM 完整測試(加 -m "not slow" 只跑快的)
 set EVA_BASELINE=版本代號                                REM 之後執行測試時，另與指定版本整本比對
 python tests/bench.py 279fed1 .                          REM 與 v3.3.1 比較產製時間與記憶體
 ```
 v3.4.1 修正了統計公式，與更早版本比對時會列出這些預期中的差異。環境變數 `EVA_FAST=0` 可停用明細快速讀寫，改走原本較慢的路徑（結果相同）。
+
+### 授權
+介面使用 [Qt for Python（PySide6）](https://doc.qt.io/qtforpython-6/)，依 LGPLv3 授權使用；本程式的原始碼與打包方式皆公開於此，可自行更換 Qt 版本後重新打包。

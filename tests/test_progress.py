@@ -70,7 +70,7 @@ def gui(monkeypatch):
     monkeypatch.syspath_prepend(str(kit.ROOT))
     monkeypatch.delitem(sys.modules, "build_dashboard", raising=False)
     monkeypatch.setattr(sys, "dont_write_bytecode", True)
-    yield kit.load_module(kit.GUI, "eva_gui")
+    yield kit.load_module(kit.RUNNER, "eva_runner")
     sys.modules.pop("build_dashboard", None)
 
 
@@ -106,7 +106,7 @@ def test_engine_error_reaches_the_gui(gui, tmp_path):
 
 def test_killed_background_process_gives_clear_message(tmp_path, monkeypatch):
     """背景程序意外中止(如記憶體不足)時須立刻回報，不得一直等待。"""
-    (tmp_path / "EVA_GUI_copy.py").write_text(kit.GUI.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "EVA_GUI_copy.py").write_text(kit.RUNNER.read_text(encoding="utf-8"), encoding="utf-8")
     (tmp_path / "build_dashboard.py").write_text("import os\ndef run_job(conn, env, control=None):\n    conn.send(('log', 'x'))\n    os._exit(9)\n")
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.delitem(sys.modules, "build_dashboard", raising=False)
@@ -177,7 +177,7 @@ def test_stop_waits_until_the_file_is_written(tmp_path, monkeypatch, fast):
 
 def test_unresponsive_process_is_ended(tmp_path, monkeypatch):
     """背景程序卡住(如開啟檔案無回應)：逾時後強制結束。"""
-    (tmp_path / "EVA_GUI_copy.py").write_text(kit.GUI.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "EVA_GUI_copy.py").write_text(kit.RUNNER.read_text(encoding="utf-8"), encoding="utf-8")
     (tmp_path / "build_dashboard.py").write_text("import time\ndef run_job(conn, env, control=None):\n    time.sleep(60)\n")
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.delitem(sys.modules, "build_dashboard", raising=False)

@@ -10,7 +10,7 @@ if not exist "build_exe.py" goto noscript
 %PY% build_exe.py
 goto end
 :nopython
-echo [ERROR] Python not found. Install Python 3.9+ and tick "Add Python to PATH".
+echo [ERROR] Python not found. Install Python 3.10+ and tick "Add Python to PATH".
 goto end
 :noscript
 echo [ERROR] build_exe.py not found. Put it in the same folder as this file.

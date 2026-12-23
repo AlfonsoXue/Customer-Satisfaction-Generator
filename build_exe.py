@@ -4,9 +4,13 @@ import os
 import subprocess
 import sys
 
-REQUIRED = ["EVA_儀表板GUI.py", "build_dashboard.py", "EVA_Dashboard.spec", "eva.ico"]
+REQUIRED = ["EVA_儀表板GUI.py", "build_dashboard.py", "EVA_Dashboard.spec", "eva.ico",
+            *(f"eva_gui/{f}" for f in ("__init__.py", "window.py", "panels.py", "widgets.py", "dialogs.py", "runner.py")),
+            *(f"eva_gui/assets/{f}" for f in ("background.jpg", "icon.png", "logo.png", "file.png", "out.png", "mode.png",
+                                              "target.png", "clean.png"))]
+MIN_PYTHON = (3, 10)                         # PySide6 的最低需求
 PACKAGES = ["pyinstaller", "pandas", "openpyxl==3.1.5", "pillow", "msoffcrypto-tool",
-            "customtkinter==6.0.0"]          # 固定版本：介面套件影響畫面；明細快速寫出依賴 openpyxl 內部寫檔流程
+            "PySide6-Essentials==6.12.1"]          # 固定版本：介面套件影響畫面與打包內容；明細快速寫出依賴 openpyxl 內部寫檔流程
 if os.name == "nt":
     PACKAGES.append("pywin32")
 
@@ -15,6 +19,10 @@ def main():
     here = os.path.dirname(os.path.abspath(__file__))
     os.chdir(here)
     print(f"使用的 Python：{sys.executable}（{sys.version.split()[0]}）\n", flush=True)
+
+    if sys.version_info < MIN_PYTHON:
+        print(f"[錯誤] 需要 Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]} 以上版本，請至 python.org 安裝新版後再執行。")
+        return 1
 
     missing = [f for f in REQUIRED if not os.path.exists(f)]
     if missing:
