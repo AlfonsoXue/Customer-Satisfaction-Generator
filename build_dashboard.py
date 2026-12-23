@@ -350,14 +350,21 @@ def order_cards(values):
 
 
 # ============================ 進度回報 ============================
+class Stopped(BaseException):
+    """使用者按下停止。繼承 BaseException，才不會被各處「失敗就改用其他方式」的處理攔下。"""
+
+
 class Progress:
     """依「各階段資料列數 × 實測每列耗時比重」換算整體進度，供 GUI 顯示百分比與剩餘時間。
-    callback(整體比例 0~1, 階段名稱)；未提供 callback(命令列執行)時不做任何事。"""
+    callback(整體比例 0~1, 階段名稱)；未提供 callback(命令列執行)時不做任何事。
+    control：介面傳來 "pause"/"resume"/"stop" 的管線；notify(種類, 值)：回報已暫停、正在寫檔。
+    暫停與停止只在 check() 生效，且寫檔期間不生效，故不會留下寫到一半的檔案。"""
     # 每列相對耗時(以約 30 萬列實測)：讀來源檔、讀既有匯出檔、建立頁籤/併入資料、儲存
     READ, LOAD, BUILD, SAVE = 1.2, 1.2, 0.55, 0.6
 
-    def __init__(self, callback=None):
-        self.callback = callback
+    def __init__(self, callback=None, control=None, notify=lambda kind, value: None):
+        self.callback, self.control, self.notify = callback, control, notify
+        self.busy_writing, self.checked = False, 0.0
         self.stages, self.base, self.rows, self.count, self.label, self.sent, self.best = [], 0.0, 1, 0, "", 0.0, 0.0
 
     def plan(self, stages):
@@ -365,8 +372,38 @@ class Progress:
         self.stages = [(n, max(1, r), max(1, r) * w) for n, r, w in stages]
         self.total = sum(u for _n, _r, u in self.stages) or 1
 
+    def check(self):
+        """安全點：處理介面的暫停/停止要求；暫停時在此等待。"""
+        if self.control is None or self.busy_writing or time.monotonic() - self.checked < 0.05:
+            return
+        paused = False
+        try:
+            while paused or self.control.poll():
+                want = self.control.recv()
+                if want == "stop":
+                    raise Stopped
+                if paused != (want == "pause"):
+                    paused = not paused
+                    self.notify("paused", paused)
+        except (EOFError, OSError):                       # 介面已關閉
+            raise Stopped from None
+        self.checked = time.monotonic()
+
+    @contextlib.contextmanager
+    def writing(self):
+        """此區塊內正在寫入檔案，不可中斷。"""
+        self.check()
+        self.busy_writing = True
+        self.notify("writing", True)
+        try:
+            yield
+        finally:
+            self.busy_writing = False
+            self.notify("writing", False)
+
     def stage(self, index):
         """進入第 index 個階段(負數由後往前數)。"""
+        self.check()
         if not self.callback:
             return
         index %= len(self.stages)
@@ -377,6 +414,7 @@ class Progress:
 
     def row(self, n=1):
         """目前階段又處理了 n 列。"""
+        self.check()
         self.count += n
         if self.callback and self.count % 500 < n and time.monotonic() - self.sent > 0.1:
             self._send()
@@ -391,12 +429,12 @@ PROGRESS = Progress()
 
 
 @contextlib.contextmanager
-def report_progress(callback):
+def report_progress(callback, *control):
     """於此區塊內執行 main() 時回報進度。讀寫 Excel 由 openpyxl 逐列處理且最耗時，故於其逐列函式計數。"""
     global PROGRESS
     from openpyxl.worksheet._reader import WorkSheetParser
     from openpyxl.worksheet._writer import WorksheetWriter
-    PROGRESS = progress = Progress(callback)
+    PROGRESS = progress = Progress(callback, *control)
     parse_row, write_row = WorkSheetParser.parse_row, WorksheetWriter.write_row
 
     def _parse_row(self, *args, **kwargs):
@@ -646,6 +684,7 @@ class FastSheet:
             rn, cols = rn[:k], [c[:k] for c in cols]
         self.n, self.row_no, self.cols = len(rn), rn, []
         for c in cols[1:]:                                # 第 0 項為列屬性，其後各欄
+            PROGRESS.check()
             uniq = list(dict.fromkeys(c)); at = {u: i for i, u in enumerate(uniq)}
             self.cols.append((uniq, np.fromiter(map(at.__getitem__, c), dtype=np.int32, count=len(c))))
         self.attrs = self.cols.pop(0)
@@ -719,6 +758,7 @@ class FastSheet:
             names, start = list(TextParser([head, [0] * len(head)], header=0).read().columns), header + 1
         out = {}
         for i, (vals, codes, _h) in enumerate(cols):
+            PROGRESS.check()
             codes = codes[start:last]
             sub, uq = pd.factorize(codes)                  # 標題列的文字不可影響該欄型別
             ser = TextParser([[vals[k], 0] for k in uq], header=None, **na).read()[0] if len(uq) else pd.Series([], dtype=object)
@@ -813,6 +853,7 @@ def frame_cells(df, ws, text=False):
     """DataFrame → [(各不重複值的儲存格 XML, 每列代碼)]，供 rows_xml 使用。"""
     cols = []
     for j in range(len(df.columns)):
+        PROGRESS.check()
         s = df.iloc[:, j]
         arr = s.to_numpy(dtype=object) if s.dtype.kind not in "iu" else s.to_numpy()
         if _mixes_bool(arr):
@@ -915,7 +956,7 @@ def save_book(wb, path, big=None):
             zipfile.ZipFile(done, "w", zipfile.ZIP_DEFLATED, allowZip64=True, compresslevel=6) as z:
         wb.properties.modified = datetime.datetime.now(tz=datetime.timezone.utc).replace(tzinfo=None)
         Writer(wb, z).save()
-    with open(path, "wb") as fh:
+    with PROGRESS.writing(), open(path, "wb") as fh:
         fh.write(done.getbuffer())
 
 
@@ -998,7 +1039,8 @@ def save_frames(path, frames):
     big = {}
     if FAST and not any(special(v) for df in frames.values() for i in range(df.shape[1]) for v in df.iloc[:, i].unique()):
         big = {n: df.astype(object).where(df.notna(), "") for n, df in frames.items() if len(df)}
-    with pd.ExcelWriter(io.BytesIO() if big else path, engine="openpyxl") as w:
+    direct = contextlib.nullcontext() if big else PROGRESS.writing()
+    with direct, pd.ExcelWriter(io.BytesIO() if big else path, engine="openpyxl") as w:
         for n, df in frames.items():
             (df.iloc[:0] if n in big else df).to_excel(w, sheet_name=n, index=False)
         if big:
@@ -3180,9 +3222,9 @@ def main():
 
 
 
-def run_job(conn, env):
+def run_job(conn, env, control=None):
     """於獨立程序中執行 main()，供 GUI 使用；透過 conn 傳回 ("log", 文字)、("progress", (比例, 階段))、
-    ("done", 錯誤訊息或 None)。env 為要設定的環境變數，值為 None 表示移除。
+    ("paused"/"writing", 是否)、("done", 錯誤訊息或 None) 或 ("stopped", None)。control 為接收暫停/停止要求的管線。env 為要設定的環境變數，值為 None 表示移除。
     大量資料儲存時會長時間占住整個程序，故不可與介面在同一程序執行，否則畫面會停住。"""
     import gc
 
@@ -3205,8 +3247,13 @@ def run_job(conn, env):
     gc.disable()                               # 程序用完即結束，不需回收；處理數百萬個儲存格時可明顯加速
     error = None
     try:
-        with report_progress(lambda ratio, stage: conn.send(("progress", (ratio, stage)))):
+        with report_progress(lambda ratio, stage: conn.send(("progress", (ratio, stage))), control,
+                             lambda kind, value: conn.send((kind, value))):
             main()
+    except Stopped:
+        conn.send(("stopped", None))
+        conn.close()
+        return
     except SystemExit:
         pass                                   # DATA_ONLY 模式以 sys.exit(0) 結束，視為正常完成
     except (MemoryError, SystemError):         # SystemError：記憶體不足時套件內部可能回報的形式

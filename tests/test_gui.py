@@ -94,3 +94,22 @@ def test_generate_update_and_failure(drive, tmp_path):
     wb = openpyxl.load_workbook(tmp_path / "報表.xlsx")
     assert wb["年度目標達成"]["C22"].value == 4.6
     assert "2026年6月" in wb["年度目標達成"]["B2"].value
+
+
+def test_run_button_pause_and_stop(drive):
+    """v3.7：執行鈕依狀態變色換字；可暫停、繼續、停止；完成後按 ✓ 歸零。"""
+    got = drive("run_states")
+    (idle, orange), = got["閒置"].items()
+    assert idle == "開始產生" and orange.upper() == "#D95F02"
+    assert list(got["執行中"]) == ["暫停", "停止"] and set(got["暫停"]) == {"繼續", "停止"}
+    assert got["暫停時不動"] is True and got["停止中"] and got["停止耗時"] < 10
+    buttons, status, content, error = got["已停止"]
+    assert list(buttons) == ["重新產生"] and status and content == "原本的報表" and not error
+    assert got["暫停中停止"] == "原本的報表"
+    buttons, *rest = got["完成"]
+    assert list(buttons) == ["✓ 完成"] and rest == [True, True, True]
+    assert got["歸零"] == [{"開始產生": orange}, True, False, False, 1], "只剩進度條底線"
+    assert got["換檔歸零"] == [["開始產生"], True]
+    buttons, status = got["失敗"]
+    assert list(buttons) == ["重新產生"] and buttons["重新產生"] != orange and status
+    assert got["重新產生"]

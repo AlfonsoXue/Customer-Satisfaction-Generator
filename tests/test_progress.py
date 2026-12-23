@@ -107,7 +107,7 @@ def test_engine_error_reaches_the_gui(gui, tmp_path):
 def test_killed_background_process_gives_clear_message(tmp_path, monkeypatch):
     """背景程序意外中止(如記憶體不足)時須立刻回報，不得一直等待。"""
     (tmp_path / "EVA_GUI_copy.py").write_text(kit.GUI.read_text(encoding="utf-8"), encoding="utf-8")
-    (tmp_path / "build_dashboard.py").write_text("import os\ndef run_job(conn, env):\n    conn.send(('log', 'x'))\n    os._exit(9)\n")
+    (tmp_path / "build_dashboard.py").write_text("import os\ndef run_job(conn, env, control=None):\n    conn.send(('log', 'x'))\n    os._exit(9)\n")
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.delitem(sys.modules, "build_dashboard", raising=False)
     mod = kit.load_module(tmp_path / "EVA_GUI_copy.py", "eva_gui_copy")
@@ -127,3 +127,68 @@ def test_clean_settings_reach_the_engine(gui, tmp_path):
     assert "一律清理（標題第 2 列、保留題號 14/26" in "".join(log)
     faces = {c.value for c in openpyxl.load_workbook(tmp_path / "o.xlsx")["滿意度明細"]["L"][1:]}
     assert faces == {"報到櫃檯服務", "客艙清潔"}
+
+
+# ============================ v3.7：暫停與停止 ============================
+def engine_with_orders(tmp_path, monkeypatch, orders, writing_only=False):
+    """在同一程序執行引擎，於第一次檢查時送出要求；回傳 (結果, 通知)。"""
+    import multiprocessing
+    mod = kit.load_module(kit.ENGINE)
+    recv, send = multiprocessing.Pipe(duplex=False)
+    seen, out = [], tmp_path / "o.xlsx"
+    out.write_bytes(b"keep")
+    src = kit.write_export(tmp_path / "in.xlsx", random_surveys(1, 40), preface=["CONFIDENTIAL"])
+
+    def notify(kind, value):
+        seen.append((kind, value))
+        if writing_only and (kind, value) == ("writing", True):
+            [send.send(o) for o in orders]
+    if not writing_only:
+        [send.send(o) for o in orders]
+    error = None
+    with kit.engine_env(EVA_INPUT_FILES=src, EVA_OUTPUT_FILE=str(out), EVA_UPDATE_MODE="FULL", EVA_CLEAN="auto",
+                        EVA_CLEAN_SAVE="1", EVA_CLEAN_SAVE_DIR=str(tmp_path / "raw")):
+        with mod.report_progress(lambda r, s: None, recv, notify):
+            try:
+                mod.main()
+            except mod.Stopped:
+                error = "stopped"
+    return error, seen, out.read_bytes(), tmp_path / "raw"
+
+
+@pytest.mark.parametrize("fast", [True, False], ids=["fast", "compatible"])
+def test_stop_leaves_every_file_untouched(tmp_path, monkeypatch, fast):
+    monkeypatch.setattr(kit.load_module(kit.ENGINE), "FAST", fast)
+    error, seen, data, raw = engine_with_orders(tmp_path, monkeypatch, ["pause", "resume", "pause", "stop"])
+    assert error == "stopped" and data == b"keep" and not raw.exists()
+    assert seen == [("paused", True), ("paused", False), ("paused", True)]
+
+
+@pytest.mark.parametrize("fast", [True, False], ids=["fast", "compatible"])
+def test_stop_waits_until_the_file_is_written(tmp_path, monkeypatch, fast):
+    """正在寫檔時按停止：寫完該檔才停，不留下寫到一半的檔案。"""
+    import openpyxl
+    monkeypatch.setattr(kit.load_module(kit.ENGINE), "FAST", fast)
+    error, _, data, raw = engine_with_orders(tmp_path, monkeypatch, ["stop"], writing_only=True)
+    assert error == "stopped" and data == b"keep"
+    saved, = raw.iterdir()
+    assert openpyxl.load_workbook(saved).sheetnames == [kit.SAT_SHEET, kit.RSN_SHEET]
+
+
+def test_unresponsive_process_is_ended(tmp_path, monkeypatch):
+    """背景程序卡住(如開啟檔案無回應)：逾時後強制結束。"""
+    (tmp_path / "EVA_GUI_copy.py").write_text(kit.GUI.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "build_dashboard.py").write_text("import time\ndef run_job(conn, env, control=None):\n    time.sleep(60)\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "build_dashboard", raising=False)
+    try:
+        mod = kit.load_module(tmp_path / "EVA_GUI_copy.py", "EVA_GUI_copy")
+        control = mod.RunControl()
+        control.FORCE_AFTER = 1
+        control.stop()                                       # 啟動前就按停止也有效
+        t0 = time.monotonic()
+        with pytest.raises(mod.RunStopped):
+            mod.run_build(["a.xlsx"], "o.xlsx", "FULL", control=control)
+        assert time.monotonic() - t0 < 15
+    finally:
+        sys.modules.pop("build_dashboard", None)

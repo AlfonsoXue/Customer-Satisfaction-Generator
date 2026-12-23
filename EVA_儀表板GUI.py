@@ -17,7 +17,7 @@ import sys
 
 APP_TITLE = "旅客滿意度互動儀表板產生器"
 APP_SUBTITLE = "EVA AIR  Passenger Satisfaction Interactive Dashboard Builder"
-APP_VER = "v3.6.1"
+APP_VER = "v3.7.0"
 APP_DATE = "2026-12-23"       # 最後更新日；發布新版時與 APP_VER 一併更新
 APP_DEPT = "運航管理部客運運務課"
 
@@ -283,13 +283,59 @@ def file_info(path):
     return {"name": os.path.basename(p), "size": st.st_size, "mtime": st.st_mtime, "path": p}
 
 
+class RunStopped(Exception):
+    """使用者按下停止，產生程序已結束。"""
+
+
+class RunControl:
+    """暫停、繼續或停止進行中的產生程序。要求由背景程序在安全點處理，不會中斷寫檔。"""
+    FORCE_AFTER = 20                              # 要求停止後逾此秒數仍無回應(如卡在開啟檔案)才強制結束
+
+    def __init__(self):
+        import threading
+        self._lock, self._pipe, self._waiting = threading.Lock(), None, []
+        self.paused, self.writing, self.stop_at = False, False, None
+
+    def _send(self, want):
+        with self._lock:
+            if self._pipe is None:
+                self._waiting.append(want)        # 程序尚未啟動 → 啟動後補送
+                return
+            try:
+                self._pipe.send(want)
+            except OSError:                       # 程序已結束
+                pass
+
+    def attach(self, pipe):
+        with self._lock:
+            self._pipe = pipe
+            for want in self._waiting:
+                pipe.send(want)
+
+    def pause(self):
+        self._send("pause")
+
+    def resume(self):
+        self._send("resume")
+
+    def stop(self):
+        import time
+        self.stop_at = time.monotonic()
+        self._send("stop")
+
+    def overdue(self):
+        import time
+        return self.stop_at is not None and not self.writing and time.monotonic() - self.stop_at > self.FORCE_AFTER
+
+
 def run_build(input_files, output_file, update_mode, clean="auto", clean_opts=None, log_cb=lambda s: None,
-              targets=None, progress_cb=lambda ratio, stage: None):
+              targets=None, progress_cb=lambda ratio, stage: None, control=None):
     """在獨立程序中執行建表引擎，等待完成；失敗時丟出 RuntimeError。全程不佔用介面，畫面可持續更新。
     clean：清理模式 'auto'(自動偵測)、'force'(一律清理)、'off'(不清理)。
     clean_opts: {'keep', 'header', 'qcol', 'subitems', 'password', 'save', 'savedir'}
     targets：自訂目標值 {年度: [各項目目標值]}(順序同引擎 YEAR_ITEMS；未列出的年度不變)；None=使用引擎預設。
-    progress_cb(整體比例 0~1, 階段名稱)：進度回報。"""
+    progress_cb(整體比例 0~1, 階段名稱)：進度回報。
+    control(RunControl)：供介面暫停或停止；停止時丟出 RunStopped。"""
     import multiprocessing
     import build_dashboard                       # 與本檔同資料夾；打包時一併納入
     o = clean_opts or {}
@@ -311,14 +357,27 @@ def run_build(input_files, output_file, update_mode, clean="auto", clean_opts=No
     }
     ctx = multiprocessing.get_context("spawn")
     receiver, sender = ctx.Pipe(duplex=False)
-    proc = ctx.Process(target=build_dashboard.run_job, args=(sender, env), daemon=True)   # 關閉視窗時一併結束
+    control = control or RunControl()
+    orders, order_pipe = ctx.Pipe(duplex=False)
+    proc = ctx.Process(target=build_dashboard.run_job, args=(sender, env, orders), daemon=True)   # 關閉視窗時一併結束
     proc.start()
     sender.close()
+    orders.close()
+    control.attach(order_pipe)
     error = "產生程序意外中止，可能是記憶體不足。請關閉其他程式後再試一次。"
     try:
         while True:
+            while not receiver.poll(0.5):
+                if control.overdue():
+                    proc.terminate()
+                    raise RunStopped
             kind, value = receiver.recv()
-            if kind == "log":
+            if kind == "stopped":
+                proc.join()
+                raise RunStopped
+            if kind in ("paused", "writing"):
+                setattr(control, kind, value)
+            elif kind == "log":
                 log_cb(value)
             elif kind == "progress":
                 progress_cb(*value)
@@ -326,6 +385,8 @@ def run_build(input_files, output_file, update_mode, clean="auto", clean_opts=No
                 error = value
                 break
     except EOFError:                             # 子程序未回報結果就結束
+        pass
+    except BrokenPipeError:                      # Windows：同上，由 poll() 發現
         pass
     proc.join()
     if error:
@@ -1271,6 +1332,7 @@ def launch():
     BG, CARD, LINE = "#F3F3F3", "#FFFFFF", "#E2E2E2"
     INK, MUTED, TRACK = "#1B1B1B", "#5F5F5F", "#E6E6E6"
     ACCENT, ACCENT_HOVER, WARN = EVA_MID, "#00612A", "#B5261E"
+    START, START_HOVER, WARN_HOVER = "#D95F02", "#B54E00", "#8F1D17"       # 開始鈕用橘色，與其他綠色控制項區隔
 
     if sys.platform.startswith("win"):
         try:
@@ -1374,9 +1436,11 @@ def launch():
             pass
 
     # ---- 狀態 ----
-    state = {"files": [], "targets": None, "running": False, "done": None}      # targets：自訂目標值；None=使用引擎預設
+    state = {"files": [], "targets": None, "running": False, "done": None,
+             "phase": "idle", "control": None}      # targets：自訂目標值，None=使用引擎預設；phase：執行鈕的狀態(見 RUN_LOOKS)
     log_q = queue.Queue()
-    prog = {"cur": 0.0, "tgt": 0.0, "stage": "", "start": 0.0, "eta": None, "color": ACCENT}
+    prog = {"cur": 0.0, "tgt": 0.0, "stage": "", "start": 0.0, "eta": None, "color": ACCENT,
+            "hold": None}                             # hold：按下暫停的時間；None=未暫停
     MODES = {"重建所有頁籤": "FULL", "僅更新資料與標題": "DATA_ONLY"}
     CLEANS = {"自動偵測": "auto", "一律清理": "force", "不清理": "off"}
     out_var = tk.StringVar(win, os.path.join(app_dir(), "EVA_旅客滿意度互動分析.xlsx"))
@@ -1520,12 +1584,26 @@ def launch():
     clean_seg = segmented(mid, list(CLEANS), lambda _v: sync_clean(), 282)
     clean_seg.set("自動偵測")
     clean_btn = button(mid, "設定…", lambda: open_clean_settings(), width=72)
-    run_btn = button(page, "開始產生", lambda: on_run(), primary=True, width=116)
+    RUN_W = 144
+    f_run = ctk.CTkFont(UIFONT, 16, "bold")
+
+    def run_button(text, cmd, color, hover, width=RUN_W):
+        b = button(page, text, cmd, primary=True, width=width)
+        b.configure(height=44, font=f_run, corner_radius=6, fg_color=color, hover_color=hover)
+        return b
+    # 同一位置依狀態切換：開始產生 / 暫停＋停止 / ✓ 完成 / 重新產生
+    run_btn = run_button("開始產生", lambda: RUN_LOOKS[state["phase"]][3](), START, START_HOVER)
+    pause_btn = run_button("暫停", lambda: on_pause(), "#5C6670", "#454D55", 68)
+    stop_btn = run_button("停止", lambda: on_stop(), WARN, WARN_HOVER, 68)
+    RUN_LOOKS = {"idle": ("開始產生", START, START_HOVER, lambda: on_run()),
+                 "done": ("✓ 完成", ACCENT, ACCENT_HOVER, lambda: reset_progress()),
+                 "failed": ("重新產生", WARN, WARN_HOVER, lambda: on_run())}
     log = ctk.CTkTextbox(page, height=LOG_H, font=f_small, fg_color="#FAFAFA", text_color=INK, border_width=1,
                          border_color=LINE, corner_radius=4, wrap="word", state="disabled")
     scrollbar = ctk.CTkScrollbar(page, width=12, fg_color="transparent", button_color="#B9C0C5",
                                  button_hover_color="#98A1A7", command=lambda *a: on_scrollbar(*a))
-    card_widgets = [add_btn, clear_btn, choose_btn, mode_seg, target_btn, clean_seg, clean_btn, run_btn, log]
+    card_widgets = [add_btn, clear_btn, choose_btn, mode_seg, target_btn, clean_seg, clean_btn, run_btn, pause_btn, stop_btn,
+                    log]
 
     def redraw():
         """依視窗大小、捲動位置與目前狀態重畫主畫面。"""
@@ -1553,11 +1631,15 @@ def launch():
         put_text(page, "title", MARGIN, 32, APP_TITLE, 22, bold=True)
         put_text(page, "subtitle", MARGIN, 56, APP_SUBTITLE, 12, MUTED)
         put(page, "logo", "image", px(W - MARGIN), px(40), anchor="e", image=scaled("logo", logo_src, 36))
-        view["bar"] = (MARGIN + 16, MARGIN + card_w - 16 - 116 - 16, run_y + 40)    # 進度條左右端與高度
+        view["bar"] = (MARGIN + 16, MARGIN + card_w - 16 - RUN_W - 16, run_y + 40)    # 進度條左右端與高度
         draw_progress()
         put_link(page, "log_link", MARGIN + 16, run_y + 62, "收合處理記錄 ▴" if view["log"] else "檢視處理記錄 ▾",
                  lambda: show_log(not view["log"]))
-        put_widget(page, "run_btn", MARGIN + card_w - 16, run_y + 42, run_btn)
+        if state["running"]:
+            put_widget(page, "stop_btn", MARGIN + card_w - 16, run_y + 42, stop_btn)
+            put_widget(page, "pause_btn", MARGIN + card_w - 16 - 76, run_y + 42, pause_btn)
+        else:
+            put_widget(page, "run_btn", MARGIN + card_w - 16, run_y + 42, run_btn)
         if state["done"]:
             put_link(page, "open", MARGIN + 116, run_y + 62, "開啟所在資料夾", open_result, ACCENT)
         if view["log"]:
@@ -1648,7 +1730,7 @@ def launch():
         if "bar" not in view:
             return
         x0, x1, y = view["bar"]
-        now, running = time.monotonic(), state["running"]
+        now, running = time.monotonic(), state["running"] and prog["hold"] is None      # 暫停時動畫也停住
 
         def _line(key, a, b, color):
             used.add((page, key))
@@ -1888,6 +1970,11 @@ def launch():
                          else "請新增要匯入的 DataExport*.xlsx，可一次選取多個")
         refresh()
 
+    def files_changed():
+        refresh_list()
+        if state["phase"] == "done":                 # 換了檔案，上一次的結果不再適用
+            reset_progress()
+
     def do_add():
         paths = filedialog.askopenfilenames(
             title="選擇要匯入的原始資料檔(可多選)",
@@ -1897,18 +1984,18 @@ def launch():
             if ap not in [f["path"] for f in state["files"]]:
                 state["files"].append({"path": ap})
         if paths:
-            refresh_list()
+            files_changed()
 
     def do_remove(path):
         if state["running"]:
             return
         state["files"] = [f for f in state["files"] if f["path"] != path]
-        refresh_list()
+        files_changed()
 
     def do_clear():
         if state["files"] and messagebox.askyesno("清空", "確定清空已選取的檔案清單嗎？(不影響原始檔)"):
             state["files"] = []
-            refresh_list()
+            files_changed()
 
     def choose_out():
         f = filedialog.asksaveasfilename(
@@ -1932,15 +2019,22 @@ def launch():
     def tick():
         if state["running"]:
             prog["cur"] += (prog["tgt"] - prog["cur"]) * 0.15
-            elapsed = time.monotonic() - prog["start"]
+            elapsed = (prog["hold"] or time.monotonic()) - prog["start"]
             note = f"已用 {duration(elapsed)}"
-            if elapsed > 5 and prog["tgt"] > 0.05:
+            if state["control"].stop_at is not None:
+                note += "，正在寫入檔案，完成後結束" if state["control"].writing else ""
+            elif prog["hold"] is not None:
+                pass
+            elif elapsed > 5 and prog["tgt"] > 0.05:
                 eta = elapsed * (1 - prog["tgt"]) / prog["tgt"]
                 prog["eta"] = eta if prog["eta"] is None else prog["eta"] + (eta - prog["eta"]) * 0.03
                 note += "，即將完成" if prog["eta"] < 4 else f"，約剩 {duration(max(5, round(prog['eta'] / 5) * 5))}"
             else:
                 note += "，正在估算剩餘時間"
-            set_status(f"{prog['stage']}… {int(prog['cur'] * 100)}%", note=note)
+            percent = int(prog["cur"] * 100)
+            set_status("正在停止…" if state["control"].stop_at is not None else
+                       f"{'已暫停' if state['control'].paused else '即將暫停'}（{percent}%）" if prog["hold"] is not None else
+                       f"{prog['stage']}… {percent}%", note=note)
         win.after(50, tick)
 
     def on_progress(ratio, stage):                  # 由背景執行緒呼叫，只放入佇列
@@ -1967,16 +2061,55 @@ def launch():
     # ---------------- 執行 ----------------
     def set_running(running):
         state["running"] = running
-        for w in (add_btn, clear_btn, choose_btn, mode_seg, target_btn, clean_seg, clean_btn, run_btn):
+        for w in (add_btn, clear_btn, choose_btn, mode_seg, target_btn, clean_seg, clean_btn):
             w.configure(state="disabled" if running else "normal")
-        run_btn.configure(text="產生中…" if running else "開始產生")
+        if running:
+            show_paused(False)
+            for w in (pause_btn, stop_btn):
+                w.configure(state="normal")
         refresh_list()                              # 同步各檔案 ✕ 的顏色
+
+    def set_phase(phase):
+        """執行鈕的樣式：idle=開始產生、done=✓ 完成、failed=重新產生。"""
+        state["phase"] = phase
+        text, color, hover, _cmd = RUN_LOOKS[phase]
+        run_btn.configure(text=text, fg_color=color, hover_color=hover)
+
+    def reset_progress():
+        """看過結果後，進度歸零、回到可開始的狀態。"""
+        prog.update(cur=0.0, tgt=0.0, color=ACCENT)
+        state["done"] = None
+        set_phase("idle")
+        set_status("就緒")
+        refresh()
+
+    def show_paused(paused):
+        pause_btn.configure(text="繼續" if paused else "暫停", fg_color=ACCENT if paused else "#5C6670",
+                            hover_color=ACCENT_HOVER if paused else "#454D55")
+
+    def on_pause():
+        if prog["hold"] is None:
+            prog["hold"] = time.monotonic()
+            state["control"].pause()
+        else:                                       # 暫停的時間不計入已用時間與剩餘時間
+            prog["start"] += time.monotonic() - prog["hold"]
+            prog["hold"] = None
+            state["control"].resume()
+        show_paused(prog["hold"] is not None)
+
+    def on_stop():
+        for w in (pause_btn, stop_btn):
+            w.configure(state="disabled")
+        state["control"].stop()
 
     def worker(*args):
         err = None
         try:
-            files, out_file, mode, clean, clean_opts, targets = args
-            run_build(files, out_file, mode, clean, clean_opts, log_write, targets, on_progress)
+            files, out_file, mode, clean, clean_opts, targets, control = args
+            run_build(files, out_file, mode, clean, clean_opts, log_write, targets, on_progress, control)
+        except RunStopped as e:
+            err = e
+            log_write("\n已停止產生，匯出檔沒有變更。\n")
         except Exception as e:  # noqa
             err = str(e) or e.__class__.__name__
             log_write(f"\n[錯誤] {err}\n")
@@ -1994,23 +2127,26 @@ def launch():
 
     def finish(out_file, err):
         set_running(False)
+        stopped = isinstance(err, RunStopped)
         ok = err is None and os.path.exists(out_file)
+        set_phase("done" if ok else "failed")
         warned = "⚠" in log.get("1.0", "end")
         prog["color"] = ACCENT if ok else WARN
         if ok:
             prog["cur"] = 1.0
-        spent = f"共用 {duration(time.monotonic() - prog['start'])}"
-        set_status(("匯出完成，請查看處理記錄中的提醒（⚠）" if warned else "匯出完成") if ok
-                         else "未完成，請查看處理記錄", INK if ok else WARN, spent)
+        spent = f"共用 {duration((prog['hold'] or time.monotonic()) - prog['start'])}"
+        set_status("✓ 匯出完成，請查看處理記錄中的提醒（⚠）" if ok and warned else "✓ 匯出完成" if ok
+                   else "已停止，匯出檔沒有變更" if stopped else "未完成，請查看處理記錄", ACCENT if ok else WARN, spent)
         if err is None and not ok:
             log.configure(state="normal")
             log.insert("end", f"\n[錯誤] 程式執行結束，但找不到輸出檔：{out_file}\n")
             log.configure(state="disabled")
         state["done"] = out_file if ok else None     # 顯示「開啟資料夾」
         refresh()
-        if warned or not ok:
+        if (warned or not ok) and not stopped:
             show_log(True)
-        call_attention()
+        if not stopped:
+            call_attention()
 
     def call_attention():
         """使用者正在看其他視窗時，讓工作列圖示閃爍提醒；不跳出訊息框，以免最小化時鎖住主視窗。"""
@@ -2048,13 +2184,14 @@ def launch():
                                              "如需套用，請改選「重建所有頁籤」。\n\n仍要繼續嗎？"):
                 return
         log.configure(state="normal"); log.delete("1.0", "end"); log.configure(state="disabled")
-        prog.update(cur=0.0, tgt=0.0, stage="準備中", start=time.monotonic(), eta=None, color=ACCENT)
-        state["done"] = None
+        prog.update(cur=0.0, tgt=0.0, stage="準備中", start=time.monotonic(), eta=None, color=ACCENT, hold=None)
+        state["done"], state["control"] = None, RunControl()
         set_running(True)
         opts = {"keep": clean_keep_var.get(), "header": clean_header_var.get(), "qcol": clean_qcol_var.get(),
                 "subitems": clean_sub_var.get(), "password": clean_pwd_var.get(),
                 "save": clean_save_var.get(), "savedir": clean_savedir_var.get()}
-        threading.Thread(target=worker, args=(files, out_file, mode, CLEANS[clean_seg.get()], opts, state["targets"]),
+        threading.Thread(target=worker, args=(files, out_file, mode, CLEANS[clean_seg.get()], opts, state["targets"],
+                                               state["control"]),
                          daemon=True).start()
         poll_result()
 
@@ -2063,7 +2200,8 @@ def launch():
 
     def on_close():
         if not state["running"] or messagebox.askyesno(
-                "仍在產生中", "報表還沒產生完成，現在關閉可能會使匯出檔毀損。\n確定要關閉嗎？", default="no"):
+                "仍在產生中", "報表還沒產生完成，現在關閉會停止產生；若正在寫入檔案，檔案可能毀損。\n"
+                              "建議先按「停止」再關閉。\n\n確定要直接關閉嗎？", default="no"):
             win.destroy()
     win.protocol("WM_DELETE_WINDOW", on_close)
     poll_log(); tick()

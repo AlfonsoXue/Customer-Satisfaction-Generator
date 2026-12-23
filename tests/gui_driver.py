@@ -88,7 +88,24 @@ def fill(e, value):
 
 
 def busy():
-    return any(isinstance(b, ctk.CTkButton) and b.cget("text") == "產生中…" for b in walk())
+    return button("＋ 新增檔案").cget("state") == "disabled"
+
+
+def run_buttons():
+    """執行區目前看得到的按鈕：{文字: 底色}。"""
+    root.update_idletasks()
+    return {b.cget("text"): b.cget("fg_color") for b in walk() if isinstance(b, ctk.CTkButton) and b.cget("height") == 44
+            and b.winfo_ismapped()}
+
+
+def start():
+    """按下執行鈕；上一次的結果還在時先按「✓ 完成」歸零。"""
+    root.update_idletasks()
+    names = ("開始產生", "重新產生", "✓ 完成")
+    run = next(b for b in walk() if isinstance(b, ctk.CTkButton) and b.cget("text") in names)
+    if run.cget("text") == "✓ 完成":
+        run.invoke()
+    run.invoke()
 
 
 def add(*files):
@@ -189,7 +206,7 @@ def feedback(d):
         open(f, "w").write("x")
     calls, hold = [], [True]
 
-    def fake_build(files, out_file, mode, clean, opts, log_cb, targets, progress_cb):
+    def fake_build(files, out_file, mode, clean, opts, log_cb, targets, progress_cb, control):
         calls.append((files, mode, clean, opts, targets))
         progress_cb(0.5, "建立分析頁籤")
         while hold[0]:
@@ -228,11 +245,11 @@ def feedback(d):
     pick("僅更新資料與標題")
     PROMPTS.clear()
     ANSWERS.append(False)
-    button("開始產生").invoke()
+    start()
     RESULT["沒有既有檔"] = ["不存在" in "".join(p[2] for p in PROMPTS), busy(), len(calls)]
     # ---- 等待期間 ----
     pick("重建所有頁籤")
-    button("開始產生").invoke()
+    start()
 
     def ring():
         i = next(i for i in page.find_all() if page.type(i) == "arc")
@@ -257,11 +274,91 @@ def feedback(d):
     RESULT["傳出的設定"] = [[os.path.basename(f) for f in files], mode, clean, opts["keep"], opts["header"], targets]
     # ---- 引擎沒有報錯，但檔案不存在 ----
     os.remove(out)
-    button("開始產生").invoke()
+    start()
     while busy():
         yield 50
     yield 500
     RESULT["沒有輸出檔"] = [shown("未完成"), shown("開啟所在資料夾")]
+
+
+def run_states(d):
+    """執行鈕各狀態、暫停、停止；使用真正的背景程序。"""
+    big, bad, out = (os.path.join(d, n) for n in ("big.xlsx", "bad.xlsx", "o.xlsx"))
+    kit.write_export(big, kit.random_surveys(1, 9000))
+    open(bad, "w").write("x")
+    open(out, "w").write("原本的報表")
+    filedialog.asksaveasfilename = lambda **k: out
+    yield 800
+    percent = lambda: next((int(t.split("%")[0].split("（")[-1].split(" ")[-1]) for t in texts() if "%" in t), 0)
+
+    def until(cond, limit=60):
+        t0 = time.monotonic()
+        while not cond():
+            assert time.monotonic() - t0 < limit, (texts(), run_buttons())
+            yield 30
+    RESULT["閒置"] = run_buttons()
+    add(big)
+    button("變更…").invoke()
+    # ---- 暫停 → 繼續 → 停止 ----
+    start()
+    yield 100
+    RESULT["執行中"] = run_buttons()
+    yield from until(lambda: percent() >= 5)
+    button("暫停").invoke()
+    yield from until(lambda: shown("已暫停"))
+    yield 2500                                               # 動畫追上目前進度
+    first = [t for t in texts() if "已暫停" in t or "已用" in t]
+    yield 1500
+    later_ = [t for t in texts() if "已暫停" in t or "已用" in t]
+    RESULT["暫停時不動"] = first == later_ or [first, later_]
+    RESULT["暫停"] = run_buttons()
+    at = percent()
+    button("繼續").invoke()
+    yield from until(lambda: percent() > at)
+    t0 = time.monotonic()
+    button("停止").invoke()
+    yield 80
+    RESULT["停止中"] = shown("正在停止")
+    yield from until(lambda: not busy())
+    RESULT["停止耗時"] = time.monotonic() - t0
+    yield 200
+    RESULT["已停止"] = [run_buttons(), shown("已停止"), open(out).read(), "[錯誤]" in log_text()]
+    # ---- 暫停中也能停止 ----
+    start()
+    yield from until(lambda: percent() >= 3)
+    button("暫停").invoke()
+    yield from until(lambda: shown("已暫停"))
+    button("停止").invoke()
+    yield from until(lambda: not busy())
+    RESULT["暫停中停止"] = open(out).read()
+    # ---- 完成 → 按 ✓ 歸零 ----
+    start()
+    yield from until(lambda: not busy())
+    yield 300
+    RESULT["完成"] = [run_buttons(), shown("✓ 匯出完成"), shown("開啟所在資料夾"), os.path.getsize(out) > 10000]
+    button("✓ 完成").invoke()
+    yield 200
+    page = next(c for c in root.winfo_children() if type(c) is tk.Canvas)
+    lines = [page.itemcget(i, "state") for i in page.find_all() if page.type(i) == "line"]
+    RESULT["歸零"] = [run_buttons(), shown("就緒"), shown("開啟所在資料夾"), busy(), lines.count("normal")]
+    # ---- 完成後換檔案也會歸零；失敗 → 重新產生 ----
+    start()
+    yield from until(lambda: not busy())
+    button("清空").invoke()
+    yield 200
+    RESULT["換檔歸零"] = [list(run_buttons()), shown("就緒")]
+    add(bad)
+    start()
+    yield from until(lambda: not busy())
+    yield 200
+    RESULT["失敗"] = [run_buttons(), shown("未完成")]
+    button("清空").invoke()
+    add(big)
+    start()                                                  # 直接按「重新產生」
+    yield 100
+    RESULT["重新產生"] = busy()
+    button("停止").invoke()
+    yield from until(lambda: not busy())
 
 
 def run_full(d):
@@ -273,7 +370,7 @@ def run_full(d):
     asked = []
     filedialog.asksaveasfilename = lambda **k: asked.append(k.get("confirmoverwrite", True)) or out
     yield 800
-    button("開始產生").invoke()
+    start()
     RESULT["未選檔"] = PROMPTS[-1][2] if PROMPTS else ""
     add(a)
     add(a)
@@ -286,7 +383,7 @@ def run_full(d):
     yield 200
     button("變更…").invoke()
     PROMPTS.clear()
-    button("開始產生").invoke()
+    start()
     yield 300
     RESULT["執行中"] = busy() and button("設定…").cget("state") == "disabled"
     ANSWERS.append(False)
@@ -315,7 +412,7 @@ def run_full(d):
     button("變更…").invoke()
     RESULT["選檔時詢問覆蓋"] = asked
     PROMPTS.clear()
-    button("開始產生").invoke()
+    start()
     RESULT["提醒目標值不套用"] = [p[2] for p in PROMPTS]
     while busy():
         yield 50
@@ -327,7 +424,7 @@ def run_full(d):
     add(bad)
     pick("重建所有頁籤")
     PROMPTS.clear()
-    button("開始產生").invoke()
+    start()
     while busy():
         yield 50
     yield 500
