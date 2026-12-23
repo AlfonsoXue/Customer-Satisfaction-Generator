@@ -5,7 +5,7 @@ import os
 import re
 import time
 
-from PySide6.QtCore import QEvent, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt, QVariantAnimation
 from PySide6.QtGui import (QColor, QFontMetrics, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QFrame, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QLabel, QPushButton,
@@ -47,11 +47,7 @@ QPushButton[role="nav"] {{ background: transparent; border: 1px solid transparen
 QPushButton[role="nav"]:hover, QPushButton[role="nav"]:checked {{ background: rgba(255, 255, 255, 38); }}
 QPushButton[role="nav"]:focus {{ border-color: rgba(255, 255, 255, 150); }}
 QFrame#segments {{ background: rgba(11, 59, 42, 28); border: none; border-radius: 9px; }}
-QPushButton[role="segment"] {{ background: transparent; border: none; border-radius: 7px; min-height: 30px; padding: 0 6px; }}
-QPushButton[role="segment"]:hover {{ background: rgba(255, 255, 255, 120); }}
-QPushButton[role="segment"]:checked {{ background: {ACCENT}; color: white; }}
-QPushButton[role="segment"]:checked:disabled {{ background: #8DB79E; color: white; }}
-QPushButton[role="segment"]:focus {{ border: 1px solid {ACCENT_HOVER}; }}
+QPushButton[role="segment"] {{ border: none; min-height: 30px; max-height: 30px; padding: 0; }}
 QLineEdit {{ background: white; border: 1px solid #C9D3CE; border-radius: 8px; min-height: 30px; padding: 0 8px; }}
 QLineEdit:focus {{ border: 1px solid {ACCENT}; }}
 QPlainTextEdit {{ background: rgba(255, 255, 255, 200); border: 1px solid rgba(0, 60, 40, 36); border-radius: 12px; font-size: 12px;
@@ -224,31 +220,93 @@ def separator():
     return line
 
 
+class Segment(Button):
+    """Segments 的一個選項。綠色滑塊由 Segments 畫在下層；文字被滑塊蓋到的部分才是白色，滑動途中也看得清楚。"""
+
+    def sizeHint(self):
+        return QSize(self.fontMetrics().horizontalAdvance(self.text()) + 12, 30)
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        area, slider = QRectF(self.rect()), self.parent().slider.translated(-self.x(), -self.y())
+        if self.underMouse() and self.isEnabled() and not self.isChecked():
+            p.setPen(Qt.NoPen)
+            p.setBrush(alpha("white", .45))
+            p.drawRoundedRect(area.adjusted(1, 1, -1, -1), 7, 7)
+        covered, bare = QPainterPath(), QPainterPath()
+        covered.addRect(area.intersected(slider))
+        bare.addRect(area)
+        for shape, color in ((bare.subtracted(covered), INK if self.isEnabled() else "#93A09A"), (covered, "white")):
+            p.setClipPath(shape)
+            p.setPen(QColor(color))
+            p.drawText(area, Qt.AlignCenter, self.text())
+        if self.hasFocus() and self.property("keys"):
+            p.setClipping(False)
+            p.setPen(QPen(QColor(INK), 1.5))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(area.adjusted(1, 1, -1, -1), 7, 7)
+
+
 class Segments(QFrame):
-    """並排的單選按鈕。options={顯示文字: 值}。"""
+    """並排的單選按鈕；改選時綠色滑塊滑到新的選項。options={顯示文字: 值}。"""
 
     def __init__(self, options, width, on_change):
         super().__init__()
         self.setObjectName("segments")
         self.setFixedSize(width, 36)
+        self.slider = QRectF()
         row = QHBoxLayout(self)
         row.setContentsMargins(3, 3, 3, 3)
         row.setSpacing(0)
         self._group, self.buttons = QButtonGroup(self), {}
         for text, value in options.items():
-            b = Button(text)
-            b.setAutoDefault(False)
+            b = Segment(text, self)
             b.setProperty("role", "segment")
+            b.setAutoDefault(False)
             b.setCheckable(True)
             b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             self._group.addButton(b)
             self.buttons[value] = b
             row.addWidget(b, 1)
         next(iter(self.buttons.values())).setChecked(True)
-        self._group.buttonToggled.connect(lambda _b, on: on and on_change())
+        self._slide = QVariantAnimation(self, duration=240, easingCurve=QEasingCurve.OutCubic)
+        self._slide.valueChanged.connect(self._move)
+        self._group.buttonToggled.connect(lambda _b, on: on and (self._go(), on_change()))
 
     def value(self):
         return next(v for v, b in self.buttons.items() if b.isChecked())
+
+    def _go(self):
+        """滑到目前的選項；滑動途中再改選時，由當下位置接著滑過去。"""
+        goal = QRectF(self._group.checkedButton().geometry())
+        self._slide.stop()
+        if self.isVisible():
+            self._slide.setStartValue(QRectF(self.slider))
+            self._slide.setEndValue(goal)
+            self._slide.start()
+        else:
+            self._move(goal)
+
+    def _move(self, rect):
+        self.slider = QRectF(rect)
+        self.update()
+
+    def event(self, event):
+        done = super().event(event)
+        if event.type() == QEvent.LayoutRequest or event.type() == QEvent.Resize:     # 選項位置確定後直接就位
+            self.layout().activate()
+            self._slide.stop()
+            self._move(self._group.checkedButton().geometry())
+        return done
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(ACCENT if self.isEnabled() else "#8DB79E"))
+        p.drawRoundedRect(self.slider, 7, 7)
 
 
 class SettingRow(QFrame):

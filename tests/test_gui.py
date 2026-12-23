@@ -878,3 +878,29 @@ def test_slow_network_folder_does_not_freeze_the_window(ui, fake, files, close):
     else:
         ui.finish()
         assert ui.buttons() == ["✓ 完成"] and ui.win.content.isEnabled()
+
+
+def test_selection_slides_to_the_new_option(ui):
+    """改選時綠色滑塊滑過去，而不是直接跳過去；途中再改選也由當下位置接續。"""
+    ui.page(1)
+    pump(0.3)
+    seg = ui.win.clean_mode
+    first, last = (seg.buttons[k].geometry().x() for k in ("auto", "off"))
+    assert seg.slider.x() == first and (seg.slider.top(), seg.slider.bottom()) == (3, seg.height() - 3), "上下留白一致"
+    seen = []
+    seg._slide.valueChanged.connect(lambda r: seen.append(r.x()))
+    QTest.mouseClick(seg.buttons["off"], Qt.LeftButton)
+    assert seg.value() == "off", "設定立即生效，不等動畫"
+    pump(0.4)
+    assert seen == sorted(seen) and sum(first < x < last for x in seen) >= 4 and seg.slider.x() == last
+    QTest.mouseClick(seg.buttons["auto"], Qt.LeftButton)
+    pump(0.08)
+    at = seg.slider.x()
+    seen.clear()
+    QTest.mouseClick(seg.buttons["off"], Qt.LeftButton)
+    assert first < at < last and abs(seg.slider.x() - at) < 20
+    pump(0.4)
+    assert seg.slider.x() == last
+    ui.page(0)
+    seg.buttons["force"].click()                            # 看不見時直接就位
+    assert seg.slider.x() == seg.buttons["force"].geometry().x()
