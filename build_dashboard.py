@@ -1373,7 +1373,7 @@ def main():
             _has_mso = False
         _kind = ("ZIP/xlsx" if is_zip else "OLE2(加密或舊xls)" if is_ole2
                  else "HTML/XML" if is_html else "其他/未知")
-        print(f"　🔍 檔案診斷「{name}」：前綴={head[:4].hex(' ')} 大小={sz} bytes "
+        print(f"　🩺 檔案診斷「{name}」：前綴={head[:4].hex(' ')} 大小={sz} bytes "
               f"類型={_kind} msoffcrypto={'有' if _has_mso else '無'} "
               f"已輸入密碼={'是' if FILE_PASSWORD else '否'}")
 
