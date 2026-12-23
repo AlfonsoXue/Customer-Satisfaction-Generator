@@ -463,11 +463,12 @@ def survey_ids(series):
 BASICS = ["會員卡別", "國籍", "搭機年度", "搭機月份", "班機編號", "機型", "艙等", "起飛城市", "填答來源", "性別"]
 PASSENGER = ["問卷編號", "性別", "會員卡號", "會員卡別", "國籍", "搭機年度", "搭機月份", "搭機日期", "班機編號", "機型", "艙等", "座位號碼",
              "起飛城市", "抵達城市", "關聯航段DEP", "關聯航段ARR", "中文姓名", "英文姓名", "年齡", "填答來源", "填寫日期"]
+SUBITEMS = [f"細項{i}{c}" for i in (1, 2) for c in ("題號", "題目", "選項")]
 
 
 def join_basics(name, base, sat, rsn):
     """新版匯出檔(旅客資料獨立成「基本資料」頁籤)→ 與舊版相同欄位、順序與寫法的 (滿意度, 非滿意度)，以問卷編號合併。
-    原因以「非滿意度題號」對應項目(「滿意度題目題號」可能誤植，不採用)；新版沒有的細項欄位留空。"""
+    原因以「非滿意度題號」對應項目(「滿意度題目題號」可能誤植，不採用)；匯出檔有細項、關聯航段欄位時保留，沒有則留空或以起降城市代替。"""
     def tidy(df, title, need, extra=()):
         df = df.rename(columns=lambda c: str(c).strip())
         lack = [c for c in need if c not in df.columns]
@@ -488,7 +489,7 @@ def join_basics(name, base, sat, rsn):
     base = tidy(base, "基本資料", ["問卷編號", *BASICS], [c for c in PASSENGER[1:] if c not in BASICS])
     base = base[base["_id"] != ""].drop_duplicates("_id")
     sat = tidy(sat, "滿意度題目", ["問卷編號", "題號", "題目", "分數"])
-    rsn = tidy(rsn, "非滿意度題目", ["問卷編號", "非滿意度題號", "題目", "選項"])
+    rsn = tidy(rsn, "非滿意度題目", ["問卷編號", "非滿意度題號", "題目", "選項"], SUBITEMS)
     if not len(sat):
         raise RuntimeError(f"檔案「{name}」的『滿意度題目』頁籤沒有任何評分。\n"
                            "　→ 請重新匯出，並確認已包含滿意度題目與全部題目後再匯入。")
@@ -497,17 +498,17 @@ def join_basics(name, base, sat, rsn):
     if any(lost):
         print(f"　⚠ 「{name}」有評分 {lost[0]:,} 列、原因 {lost[1]:,} 列的問卷編號不在基本資料中，無法得知班機與月份，已略過。")
     base = numbers(base, "會員卡號", "搭機年度", "搭機月份", "搭機日期")
-    base = base.assign(關聯航段DEP=base["起飛城市"], 關聯航段ARR=base["抵達城市"]).drop(columns="問卷編號")
+    base = base.assign(關聯航段DEP=base["起飛城市"].where(base["關聯航段DEP"].isna(), base["關聯航段DEP"]),
+                       關聯航段ARR=base["抵達城市"].where(base["關聯航段ARR"].isna(), base["關聯航段ARR"])).drop(columns="問卷編號")
     sat = numbers(sat, "題號")
     sat["分數"] = sat["分數"].where(sat["分數"].isna(), survey_ids(sat["分數"])).astype(object)      # 舊版的分數為文字
-    rsn = numbers(rsn.rename(columns={"非滿意度題號": "題號"}), "題號")
+    rsn = numbers(rsn.rename(columns={"非滿意度題號": "題號"}), "題號", "細項1題號")
     sat, rsn = (d.assign(_q=pd.to_numeric(d["題號"], errors="coerce")) for d in (sat, rsn))
     rated = sat.drop_duplicates(["_id", "_q"])[["_id", "_q", "分數"]].rename(columns={"分數": "關聯滿意度分數"})
     rsn = numbers(rsn.merge(rated, on=["_id", "_q"], how="left"), "關聯滿意度分數")
     rsn["關聯滿意度題目"] = rsn["_q"].map(sat[sat["題目"].notna()].drop_duplicates("_q").set_index("_q")["題目"])
     return (sat.merge(base, on="_id").reindex(columns=[*PASSENGER, "題號", "題目", "分數"]),
-            rsn.merge(base, on="_id").reindex(columns=[*PASSENGER, "題號", "關聯滿意度題目", "關聯滿意度分數", "題目", "選項",
-                                                       *(f"細項{i}{c}" for i in (1, 2) for c in ("題號", "題目", "選項"))]))
+            rsn.merge(base, on="_id").reindex(columns=[*PASSENGER, "題號", "關聯滿意度題目", "關聯滿意度分數", "題目", "選項", *SUBITEMS]))
 
 
 def _like_formula(value):

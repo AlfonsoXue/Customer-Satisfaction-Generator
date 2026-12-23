@@ -8,6 +8,7 @@ import pytest
 import evakit as kit
 from evakit import random_surveys, survey, write_export, write_new_export
 
+pytestmark = pytest.mark.filterwarnings("error::FutureWarning", "error::DeprecationWarning")      # 警告會出現在使用者的處理記錄
 DATA = random_surveys(1, 60, 5, months=(11, 12), cities=("TPE", "NRT", "DEL"), srcs=("EDM", "Website"))
 
 
@@ -96,3 +97,43 @@ def test_changed_headers_give_a_clear_message(tmp_path):
     wb.save(src)
     with pytest.raises(RuntimeError, match="缺少欄位：起飛城市"):
         kit.run_engine(src, tmp_path / "o.xlsx", EVA_CLEAN="auto")
+
+
+def test_format_in_2027(tmp_path):
+    """2027 年改版後的新格式：接在 2026 年舊格式報表之後更新，等同兩檔一次重建；年度與目標值沿用。"""
+    a, b = random_surveys(1, 40, 1, months=(12,)), random_surveys(100, 40, 2, years=(2027,), months=(1,))
+    old, new = write_export(tmp_path / "old.xlsx", a), write_new_export(tmp_path / "new.xlsx", b)
+    kit.run_engine([old, new], tmp_path / "full.xlsx", EVA_CLEAN="auto")
+    kit.run_engine(old, tmp_path / "upd.xlsx", EVA_CLEAN="auto")
+    log = kit.run_engine(new, tmp_path / "upd.xlsx", "DATA_ONLY", EVA_CLEAN="auto")
+    assert "新增明細：滿意度 200 列" in log and "2027 年 1 月" in log
+    full, upd = (openpyxl.load_workbook(tmp_path / f) for f in ("full.xlsx", "upd.xlsx"))
+    for sheet in ("滿意度明細", "原因明細"):
+        assert list(full[sheet].values) == list(upd[sheet].values)
+    rows = {str(r[1].value): [c.value for c in r[2:9]] for r in full["年度目標達成"].iter_rows(min_row=18)}
+    assert rows["2027"] == rows["2026"] == [4.49, 4.49, 4.29, 4.29, 4.41, 4.49, 4.29]
+
+
+def test_subitems_are_kept_when_the_new_export_has_them(tmp_path):
+    src = write_new_export(tmp_path / "n.xlsx", [survey(1, scores={16: 1}, reasons={16: [("Food & Beverage Staff", None)]})])
+    wb = openpyxl.load_workbook(src)
+    ws = wb[kit.RSN_SHEET]
+    for col, (title, value) in enumerate((("細項1題號", "16"), ("細項1題目", "What aspect ..."), ("細項1選項", "Speed")), ws.max_column + 1):
+        ws.cell(3, col).value, ws.cell(4, col).value = title, value
+    wb.save(src)
+    kit.run_engine(src, tmp_path / "o.xlsx", EVA_CLEAN="auto")
+    head, row = openpyxl.load_workbook(tmp_path / "o.xlsx")["原因明細"].values
+    row = dict(zip(head, row))
+    assert (row["原因選項"], row["細項"], row["待改善原因"]) == ("Food & Beverage Staff", "Speed", "Speed")
+
+
+def test_old_format_never_takes_the_new_route(tmp_path):
+    """舊格式照原有流程清理，即使活頁簿另有「基本資料」頁籤。"""
+    src = write_export(tmp_path / "old.xlsx", DATA, preface=["CONFIDENTIAL", ""])
+    kit.run_engine(src, tmp_path / "a.xlsx", EVA_CLEAN="auto")
+    wb = openpyxl.load_workbook(src)
+    wb.create_sheet("基本資料頁籤").append(["其他內容"])
+    wb.save(src)
+    log = kit.run_engine(src, tmp_path / "b.xlsx", EVA_CLEAN="auto")
+    assert "新版匯出格式" not in log and "需要清理" in log
+    assert kit.diff(kit.snapshot(tmp_path / "a.xlsx"), kit.snapshot(tmp_path / "b.xlsx")) == []
