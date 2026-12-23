@@ -11,7 +11,7 @@ import evakit as kit
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
-from PySide6.QtCore import QEvent, QPoint, QPropertyAnimation, QRect, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QPropertyAnimation, QRect, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QColor, QKeyEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QWidget  # noqa: E402
@@ -390,7 +390,8 @@ def test_run_button_follows_the_state(ui, fake, files):
     ui.click(ui.win.run_button.stop)
     ui.finish()
     assert ui.buttons() == ["重新產生"] and "已停止" in ui.texts() and not ui.win.log.isVisible()
-    assert "[錯誤]" not in ui.win.log.toPlainText() and ui.boxes == [], "v3.3.1：完成時不跳出訊息框"
+    assert "[錯誤]" not in ui.win.log.toPlainText()
+    assert {title for title, _text in ui.boxes} == {"匯出檔已存在"}, "v3.3.1：完成時不跳出訊息框；只在開始前確認覆蓋"
 
 
 def test_warnings_open_the_log(ui, fake, files):
@@ -826,3 +827,54 @@ def test_unusable_output_is_reported_before_the_work(ui, monkeypatch, tmp_path):
     ui.start()
     ui.finish(20)
     assert "Excel 開啟" in ui.win.log.toPlainText() and locked.read_bytes() == b"old"
+
+
+def test_rebuild_asks_before_replacing(ui, fake, files, tmp_path):
+    """匯出檔是共用檔案：重建前先確認才覆蓋；在「變更…」已同意過的不重複詢問。"""
+    ui.add(files[0])
+    ui.start()
+    ui.finish()
+    assert ui.boxes == [], "檔案不存在時不詢問"
+    ui.click(ui.win.run_button.run)
+    ui.answers = [False]
+    ui.start()
+    assert not ui.win.running and len(fake.calls) == 1 and ui.buttons() == ["開始產生"]
+    title, text = ui.boxes.pop()
+    assert title == "匯出檔已存在" and ui.win.output in text and time.strftime("%Y/%m/%d") in text
+    ui.start()
+    ui.finish()
+    assert len(fake.calls) == 2 and len(ui.boxes) == 1
+    ui.boxes.clear()
+    ui.patch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (ui.win.output, ""))
+    ui.win.choose_output()                                  # 系統的另存視窗已詢問過
+    for asked in (0, 1):
+        ui.win.reset_progress()
+        ui.start()
+        ui.finish()
+        assert len(ui.boxes) == asked
+    ui.boxes.clear()
+    ui.win.reset_progress()
+    ui.win.mode.buttons["DATA_ONLY"].click()                # 僅更新本來就是接續既有檔案
+    ui.start()
+    ui.finish()
+    assert ui.boxes == []
+
+
+@pytest.mark.parametrize("close", [False, True])
+def test_slow_network_folder_does_not_freeze_the_window(ui, fake, files, close):
+    ui.add(files[0])
+    ui.patch.setattr(runner, "modified_time", lambda p: time.sleep(1))
+    seen = []
+    timer = QTimer(interval=20)
+    timer.timeout.connect(lambda: (seen.append((ui.win.status.text(), ui.win.content.isEnabled())),
+                                   close and len(seen) == 20 and ui.win.close()))
+    timer.start()
+    ui.start()
+    timer.stop()
+    assert seen.count(("正在確認匯出位置…", False)) > 10
+    if close:
+        assert not ui.win.running and not fake.calls
+        pump(0.8)
+    else:
+        ui.finish()
+        assert ui.buttons() == ["✓ 完成"] and ui.win.content.isEnabled()

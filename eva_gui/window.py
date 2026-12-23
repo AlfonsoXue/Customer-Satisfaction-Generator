@@ -9,7 +9,7 @@ import time
 import traceback
 from dataclasses import asdict
 
-from PySide6.QtCore import QLibraryInfo, QSize, Qt, QTimer, QTranslator, Signal
+from PySide6.QtCore import QEventLoop, QLibraryInfo, QSize, Qt, QTimer, QTranslator, Signal
 from PySide6.QtGui import QIcon, QTextCursor
 from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QPlainTextEdit, QScrollArea, QVBoxLayout,
                                QWidget)
@@ -94,6 +94,7 @@ class MainWindow(Backdrop):
         self.current, self.target, self.stage, self.color = 0.0, 0.0, "", ACCENT
         self.started, self.held, self.eta = 0.0, None, None        # held：按下暫停的時間；None=未暫停
         self.before_log = FILES
+        self.replacing = None                        # 選取匯出檔時已同意覆蓋的路徑，開始時不重複詢問
         self.beat = 0.0                              # 上次更新畫面的時間
         self.setWindowTitle(APP_TITLE)
         self.setMinimumSize(900, 580)
@@ -358,6 +359,7 @@ class MainWindow(Backdrop):
             if replacing and os.path.exists(path) and not dialogs.ask(self, "檔案已存在", f"{path}\n已經存在，要取代它嗎？", False):
                 return
         self.output = os.path.normpath(path)
+        self.replacing = self.output if replacing and os.path.exists(self.output) else None
         self._sync()
 
     # ---------------- 執行 ----------------
@@ -370,7 +372,15 @@ class MainWindow(Backdrop):
         if gone:
             dialogs.warn(self, "找不到檔案", "下列檔案已被移動或刪除，已從清單移除，請確認後再產生：\n" + "\n".join(gone))
             return
-        if mode == "DATA_ONLY" and not os.path.exists(self.output):
+        modified = self._output_time()
+        if self.closing:
+            return
+        if mode == "FULL" and modified and self.replacing != self.output:
+            when = time.strftime("%Y/%m/%d %H:%M", time.localtime(modified))
+            if not dialogs.ask(self, "匯出檔已存在", f"{self.output}\n最後修改：{when}\n\n"
+                                                 "重建會覆蓋整份檔案，包括其他人的手動修改。確定要覆蓋嗎？", False):
+                return
+        if mode == "DATA_ONLY" and not modified:
             if not dialogs.ask(self, "提示", "「僅更新資料與標題」需要已存在的匯出檔。\n"
                                             "目前該檔不存在，將自動改為建立全部頁籤。是否繼續？"):
                 return
@@ -378,6 +388,7 @@ class MainWindow(Backdrop):
             if not dialogs.ask(self, "提示", "「僅更新資料與標題」會保留匯出檔內原有的目標值，您自訂的目標值不會套用。\n"
                                             "如需套用，請改選「重建所有頁籤」。\n\n仍要繼續嗎？"):
                 return
+        self.replacing = None
         self.log.clear()
         self.current, self.target, self.stage, self.color = 0.0, 0.0, "準備中", ACCENT
         self.started, self.held, self.eta, self.finished = time.monotonic(), None, None, None
@@ -386,6 +397,27 @@ class MainWindow(Backdrop):
         threading.Thread(target=self._work, daemon=True, args=(
             [f["path"] for f in self.files], self.output, mode, self.clean_mode.value(), asdict(self.clean), self.targets,
             self.control)).start()
+
+    def _output_time(self):
+        """匯出檔的最後修改時間(不存在為 None)。網路資料夾可能要等很久才回應，故在執行緒中查詢，畫面不會停住。"""
+        found = []
+        job = threading.Thread(target=lambda path: found.append(runner.modified_time(path)), args=(self.output,), daemon=True)
+        job.start()
+        job.join(0.15)
+        if job.is_alive():
+            before = [lab.text() for lab in (self.status, self.note, self.percent)]
+            shade = self.status.property("shade")
+            self._show_status("正在確認匯出位置…")
+            self.content.setEnabled(False)
+            loop, poll = QEventLoop(), QTimer(interval=50)
+            poll.timeout.connect(lambda: None if job.is_alive() and not self.closing else loop.quit())
+            poll.start()
+            loop.exec()
+            poll.stop()
+            self.content.setEnabled(True)
+            self._show_status(before[0], shade, *before[1:])
+            self.run_button.run.setFocus()
+        return found[0] if found else None
 
     def _work(self, files, output, mode, clean, options, targets, control):
         """在執行緒中等待引擎；只發訊號，不直接碰畫面。"""

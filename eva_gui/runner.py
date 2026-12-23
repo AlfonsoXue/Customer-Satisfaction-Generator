@@ -65,6 +65,14 @@ class RunControl:
         return self.stop_at is not None and not self.writing and time.monotonic() - self.stop_at > self.FORCE_AFTER
 
 
+def modified_time(path):
+    """檔案的最後修改時間；檔案不存在或連不上時為 None。"""
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return None
+
+
 def check_output(path):
     """開始前先確認匯出位置可用，避免處理完才發現無法存檔。只檢查，不建立也不改動任何檔案。"""
     folder = os.path.dirname(os.path.abspath(path))
