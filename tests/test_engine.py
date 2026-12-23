@@ -131,14 +131,14 @@ def test_card_order_everywhere(build):
     assert [ws.cell(top + 2 + i, 2).value for i in range(6)] == cards
 
 
-def test_month_filters_start_as_whole_year_with_numeric_months(build):
-    """v2.7/v2.11：預設 1~12 月且為數值，否則與明細的數值月份比對不到。"""
+def test_month_filters_start_as_imported_months(build):
+    """v2.7/v2.11：預設為已匯入的月份範圍且為數值，否則與明細的數值月份比對不到。"""
     out = build(random_surveys(1, 20, months=(2, 11)))
     wb = openpyxl.load_workbook(out)
     cells = {"互動查詢": "C8 D8", "問卷項目總覽": "K5 L5", "交叉分析": "J5 K5", "城市排行": "L5 M5", "原因解析": "H6 I6"}
     for page, refs in cells.items():
         a, b = refs.split()
-        assert (wb[page][a].value, wb[page][b].value) == (1, 12), page
+        assert (wb[page][a].value, wb[page][b].value) == (2, 11), page
         used = {c for d in wb[page].data_validations.dataValidation for c in str(d.sqref).split() if "$M$" in d.formula1}
         assert used == {a, b}, page
 

@@ -73,12 +73,12 @@ def test_update_keeps_manual_work(build):
     wb["年度目標達成"]["C22"] = 4.11
     wb["互動查詢"]["A3"] = "自訂標題　資料期間：2026 年 4 月 ～ 2026 年 5 月（共 2 個月別） (APR 2026 – MAY 2026) 自訂結尾"
     wb["城市排行"]["N30"] = "人工備註"
-    wb["互動查詢"]["D10"], wb["互動查詢"]["C8"] = "TPE", 4
+    wb["互動查詢"]["D10"], wb["互動查詢"]["C8"] = "TPE", 5
     wb["原因解析"].column_dimensions["C"].width = 150
     wb.save(out)
     wb = openpyxl.load_workbook(build(M2, mode="DATA_ONLY"))
     assert wb["年度目標達成"]["C22"].value == 4.11 and wb["城市排行"]["N30"].value == "人工備註"
-    assert wb["互動查詢"]["D10"].value == "TPE" and (wb["互動查詢"]["C8"].value, wb["互動查詢"]["D8"].value) == (4, 12)
+    assert wb["互動查詢"]["D10"].value == "TPE" and (wb["互動查詢"]["C8"].value, wb["互動查詢"]["D8"].value) == (5, 5)
     assert wb["原因解析"].column_dimensions["C"].width == 150
     assert wb["互動查詢"]["A3"].value == ("自訂標題　資料期間：2026 年 4 月 ～ 2026 年 11 月（共 3 個月別） "
                                        "(APR 2026 – NOV 2026) 自訂結尾")
@@ -165,9 +165,9 @@ def test_upgraded_analysis_pages_equal_current_full_build(build, old_engine, rev
 
 @pytest.mark.parametrize("choice, want", [
     ("Q1（1-3月）", (1, 3)), ("Q2（4-6月）", (4, 6)), ("Q3（7-9月）", (7, 9)), ("Q4（10-12月）", (10, 12)),
-    ("上半年（1-6月）", (1, 6)), ("下半年（7-12月）", (7, 12)), (5, (5, 5)), ("全部", (1, 12))])
+    ("上半年（1-6月）", (1, 6)), ("下半年（7-12月）", (7, 12)), (5, (5, 5)), ("全部", (4, 11))])
 def test_old_month_choice_is_converted(build, old_engine, choice, want):
-    """v2.11：舊檔單格月份改為起月～迄月，並保留原本選擇的期間。"""
+    """v2.11：舊檔單格月份改為起月～迄月，並保留原本選擇的期間；選「全部」者為已匯入的月份。"""
     out = build(M1, engine=old_engine("78b3fd7"))
     wb = openpyxl.load_workbook(out)
     wb["互動查詢"]["D8"] = choice

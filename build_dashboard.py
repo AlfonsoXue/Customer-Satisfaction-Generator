@@ -1859,9 +1859,21 @@ def main():
     OLD_MONTH_PRESETS = {"Q1（1-3月）": (1, 3), "Q2（4-6月）": (4, 6), "Q3（7-9月）": (7, 9), "Q4（10-12月）": (10, 12),
                          "上半年（1-6月）": (1, 6), "下半年（7-12月）": (7, 12)}
 
-    def write_month_list(wb_, cells, sdf):
+    def write_month_list(wb_, cells, sdf, old_sdf=None):
         """寫入各頁起月/迄月的下拉清單，並接上輸入格；FULL/DATA_ONLY 共用。cells 同 setup_month_ranges。
-        M 欄：每頁 12 列(1~12)，該頁所選年度沒有資料的月份加註「（尚未匯入）」；N 欄：已匯入的「年度-月份」。"""
+        M 欄：每頁 12 列(1~12)，該頁所選年度沒有資料的月份加註「（尚未匯入）」；N 欄：已匯入的「年度-月份」。
+        起訖月預設為已匯入的第一個月～最後一個月。更新時(old_sdf=更新前的明細)，仍是預設範圍者隨資料延伸，
+        使用者自選的範圍則保留。"""
+        def imported(df):
+            """已匯入的 [(年度, 月份)]，由小到大。"""
+            d = df[["搭機年度", "搭機月份"]].drop_duplicates()
+            months = pd.to_numeric(d["搭機月份"], errors="coerce").fillna(0)
+            return sorted((y, int(m)) for y, m in zip(filter_text(d["搭機年度"]), months) if 1 <= m <= 12)
+
+        def span(pairs, sel):
+            """所選年度已匯入的 (第一個月, 最後一個月)。"""
+            ms = [m for y, m in pairs if sel in ("全部", y)]
+            return (min(ms), max(ms)) if ms else (1, 12)
         wl = wb_["清單"]
         for r in range(1, max(80, wl.max_row) + 1):
             for col in "MNOP":
@@ -1872,8 +1884,8 @@ def main():
             wl[f"{col}1"].font = F(9, True, WHITE); wl[f"{col}1"].fill = fill(EVA_GREEN)
         for col in "OP":
             wl[f"{col}1"].fill = PatternFill()
-        have = sdf[["搭機年度", "搭機月份"]].drop_duplicates()
-        have = sorted((str(y), int(m)) for y, m in zip(have["搭機年度"], pd.to_numeric(have["搭機月份"], errors="coerce").fillna(0)) if m > 0)
+        have = imported(sdf)
+        had = imported(old_sdf) if old_sdf is not None and len(old_sdf) else []
         for i, (y, m) in enumerate(have, 2):
             wl[f"N{i}"] = f"{y}-{m}"
         for lr, sn, col, row, _lo, _hi in cells:
@@ -1887,14 +1899,16 @@ def main():
             top = 2 + (lr - 2) * 12
             for m in range(1, 13):
                 wl[f"M{top + m - 1}"] = f'=IF(COUNTIF($N$2:$N${len(have) + 1},{year}&"-{m}")>0,{m},"{m}{NOT_IMPORTED}")'
-            # 原本選了尚未匯入的月份、這次已匯入 → 去掉加註
             sel = str(ws_[f"{ycol}{row - 1}"].value) if by_year else "全部"
-            for ref in (f"{col}{row}", f"{end_col}{row}"):
-                v = str(ws_[ref].value or "")
-                if v.endswith(NOT_IMPORTED):
-                    m = int(v[:-len(NOT_IMPORTED)])
-                    if any(mm == m and sel in ("全部", y) for y, mm in have):
-                        ws_[ref].value = m
+            ends = (f"{col}{row}", f"{end_col}{row}")
+            chosen = [str(ws_[ref].value or "").replace(NOT_IMPORTED, "") for ref in ends]
+            if chosen in (["1", "12"], [str(m) for m in span(had, sel)]):      # 未自選(舊版預設為 1~12)
+                for ref, m in zip(ends, span(have, sel)):
+                    ws_[ref].value = m
+            else:                                              # 選了尚未匯入的月份、這次已匯入 → 去掉加註
+                for ref, m in zip(ends, chosen):
+                    if any(str(mm) == m and sel in ("全部", y) for y, mm in have):
+                        ws_[ref].value = int(m)
             refs = {f"{col}{row}", f"{end_col}{row}"}
             for dv in [d for d in ws_.data_validations.dataValidation if refs & set(str(d.sqref).split())]:
                 ws_.data_validations.dataValidation.remove(dv)
@@ -2329,7 +2343,7 @@ def main():
             _month_cells = _month_cells or month_cells(wb)
             for _sn in {c[1] for c in _month_cells}:
                 split_grouped_columns(wb[_sn])
-            write_month_list(wb, _month_cells, _comb_sat)
+            write_month_list(wb, _month_cells, _comb_sat, _ex_sat)
             _n_regions, _n_cities = write_linked_lists(wb, wl, _comb_sat, LISTS)
             for _col, _pat, _rng in (("AK", r"\$F\$3:\$F\$\d+", f"$F$3:$F${2 + _n_regions}"),
                                      ("AK", r"\$E\$3:\$E\$\d+", f"$E$3:$E${2 + _n_cities}")):
