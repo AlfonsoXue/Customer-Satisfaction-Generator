@@ -199,3 +199,115 @@ def test_city_ranking_shows_the_new_region(build, old_engine):
     build([survey(1, city="CTU", scores={14: 1})], engine=old_engine("c7a5005"))
     out = build([survey(2, city="CTU", scores={14: 1})], mode="DATA_ONLY")
     assert openpyxl.load_workbook(out)["城市排行"]["C5"].value == "中國/香港/澳門"
+
+
+# ============================ v3.4.1 覆核時找到的情況 ============================
+@pytest.mark.parametrize("first_blank", [False, True])
+def test_blank_question_texts(tmp_path, first_blank):
+    """題目空白的月份：不可中止，題目空白的原因歸「其他」而不是別的項目。"""
+    good = kit.write_export(tmp_path / "a.xlsx", [survey(1, month=4, scores={14: 1, 18: 1})])
+    bad = kit.write_export(tmp_path / "b.xlsx", [survey(2, scores={14: 1, 18: 1}, reasons={14: [("甲", None)], 18: [("乙", None)]})],
+                           qtext={14: None, 18: None})
+    kit.run_engine([bad, good] if first_blank else [good, bad], tmp_path / "o.xlsx")
+    assert sorted(column(tmp_path / "o.xlsx", "原因明細", "構面")) == sorted(["報到櫃檯服務", "登機服務", "其他", "其他"])
+
+
+def test_subitem_is_kept_when_the_item_has_no_score(build):
+    out = build([survey(1, scores={16: None, 16.1: 1}, reasons={})], EVA_CLEAN="1", EVA_CLEAN_HEADER="1", EVA_CLEAN_SUBITEMS="1")
+    assert column(out, "滿意度明細", "分數") == [1]
+
+
+def test_blank_and_unknown_cabins_are_listed(build):
+    out = build([survey(1, cabin="Y", scores={14: 1}), survey(2, cabin="F", scores={14: 1}), survey(3, cabin=None, scores={14: 1}),
+                 survey(4, cabin="C", scores={14: 1})])
+    want = ["商務艙(C)", "經濟艙(Y)", "F", "未提供"]
+    assert kit.structure(out)["具名清單"]["艙_0"] == ["全部", *want]
+    rows = [c.value for c in openpyxl.load_workbook(out)["交叉分析"]["B"]]
+    at = rows.index("艙等 × 服務項目　平均滿意度分數")
+    assert rows[at + 2:at + 6] == want
+
+
+@pytest.mark.parametrize("compatible", [False, True], ids=["fast", "compatible"])
+def test_reason_that_looks_like_a_formula(build, recalc, monkeypatch, compatible):
+    monkeypatch.setattr(kit.load_module(kit.ENGINE), "FAST", not compatible)
+    src = [survey(i, scores={14: 1}, reasons={14: [(v, None)]}) for i, v in enumerate(["=abc", "=1+1", "x", "x"], 1)]
+    real = kit.write_export
+
+    def as_text(path, *a, **k):                              # 來源檔中是文字，不是公式
+        real(path, *a, **k)
+        wb = openpyxl.load_workbook(path)
+        for row in wb[kit.RSN_SHEET].iter_rows():
+            for c in row:
+                if c.data_type == "f":
+                    c.data_type = "s"
+        wb.save(path)
+        return str(path)
+    monkeypatch.setattr(kit, "write_export", as_text)
+    build(src)
+    out = build([dict(s, key={**s["key"], "問卷編號": s["key"]["問卷編號"] + 10}) for s in src], mode="DATA_ONLY")
+    (wb, _), = recalc([Case(out, {}, {})])
+    page = wb["原因解析"]
+    assert {page[f"C{r}"].value: page[f"D{r}"].value for r in (6, 7, 8)} == {"x": 4, "=abc": 2, "=1+1": 2}
+    assert wb["問卷項目總覽"]["H5"].value == "x"
+
+
+@pytest.mark.parametrize("data", [[survey(1, scores={14: None})], [survey(1, 2025, src="Website")], [survey(1, scores={99: 5})]],
+                         ids=["blank", "edm", "other"])
+def test_nothing_to_count_gives_a_clear_message(build, data):
+    with pytest.raises(RuntimeError, match="沒有任何可列入統計的評分"):
+        build(data)
+
+
+def test_other_questions_are_not_counted(build, recalc):
+    out = build([survey(i, scores={14: 1, 99: 5}) for i in range(1, 8)])
+    (wb, _), = recalc([Case(out, {}, {})])
+    assert overview(out)["評分紀錄筆數"] == "7 筆" and wb["城市排行"]["D5"].value == wb["互動查詢"]["H7"].value == 7
+
+
+def test_new_reason_hidden_by_case_duplicates(build, old_engine):
+    def rs(first, *names):
+        return [survey(first + i, scores={14: 1}, reasons={14: [(n, None)]}) for i, n in enumerate(names)]
+    build(rs(1, "slow", "Slow", "late"), engine=old_engine("b4082c4"))
+    build(rs(9, "rude"), mode="DATA_ONLY")
+    assert "出現新的待改善原因" in build.log and "只差大小寫" in build.log
+
+
+def test_warning_looks_at_the_right_table(build):
+    build([survey(1, card=None, scores={14: 1})])
+    build([survey(2, aircraft=None, scores={14: 1})], mode="DATA_ONLY")
+    assert "未列出新的機型：未提供" in build.log and "新的會員卡別" in build.log
+
+
+def test_old_rows_without_item_are_reported(build, old_engine):
+    build([survey(1, scores={14: 1, 16.1: 3}, reasons={14: [("r", None)]})], engine=old_engine("b4082c4"),
+          EVA_CLEAN="1", EVA_CLEAN_HEADER="1", EVA_CLEAN_SUBITEMS="1")
+    build([survey(2, scores={14: 1})], mode="DATA_ONLY")
+    assert "1 列沒有滿意度項目" in build.log
+
+
+@pytest.mark.parametrize("compatible", [False, True], ids=["fast", "compatible"])
+def test_cleared_row_does_not_duplicate_other_surveys(build, monkeypatch, compatible):
+    monkeypatch.setattr(kit.load_module(kit.ENGINE), "FAST", not compatible)
+    data = [survey(i, scores={14: 1}) for i in range(1, 7)]
+    out = build(data)
+    wb = openpyxl.load_workbook(out)
+    for c in wb["滿意度明細"][3]:
+        c.value = None
+    wb.save(out)
+    build(data + [survey(9, scores={14: 1})], mode="DATA_ONLY")
+    assert column(out, "滿意度明細", "問卷編號") == [1, None, 3, 4, 5, 6, 2, 9]
+
+
+@pytest.mark.parametrize("compatible", [False, True], ids=["fast", "compatible"])
+def test_inserted_column_does_not_shift_new_rows(build, monkeypatch, compatible):
+    monkeypatch.setattr(kit.load_module(kit.ENGINE), "FAST", not compatible)
+    out = build([survey(1, scores={14: 1})])
+    wb = openpyxl.load_workbook(out)
+    wb["滿意度明細"].insert_cols(4)
+    wb["滿意度明細"]["D1"] = "我的欄"
+    wb.save(out)
+    build([survey(2, scores={14: 2})], mode="DATA_ONLY")
+    build([survey(3, scores={14: 3})], mode="DATA_ONLY")
+    assert "沒有分數" not in build.log
+    assert column(out, "滿意度明細", "分數") == [1, 2, 3] and column(out, "滿意度明細", "起飛城市") == ["TPE"] * 3
+    assert column(out, "滿意度明細", "我的欄") == [None] * 3

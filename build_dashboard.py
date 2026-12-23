@@ -450,7 +450,33 @@ def reason_criterion(ref):
 
 def top_reason_formula(names, counts):
     """次數最多的原因；都沒有填答時顯示「—」。"""
-    return f'=IF(MAX({counts})=0,"—",IFERROR(INDEX({names},MATCH(MAX({counts}),{counts},0)),"—"))'
+    return f'=IFERROR(IF(MAX({counts})=0,"—",INDEX({names},MATCH(MAX({counts}),{counts},0))),"—")'
+
+
+def survey_ids(series):
+    """問卷編號轉文字供比對；同欄有空白時會被讀成 1.0，須視同 1。空白 → 空字串。"""
+    return series.astype(str).str.replace(r"\.0$", "", regex=True).where(series.notna(), "")
+
+
+def _like_formula(value):
+    """openpyxl 會當成公式或錯誤值、但在本報表中一定是文字的內容。"""
+    return isinstance(value, str) and value[:1] in "=#" and value != ""
+
+
+def set_text(cell, value):
+    """寫入一定是文字的內容(如原因名稱)；= 開頭者不可變成公式。"""
+    cell.value = value
+    if _like_formula(value):
+        cell.data_type = "s"
+
+
+def append_rows(ws, df):
+    """逐列附加明細；= 開頭的文字不可變成公式。"""
+    odd = [i for i in range(df.shape[1]) if any(map(_like_formula, df.iloc[:, i].unique()))]
+    for row in df.itertuples(index=False):
+        ws.append(list(row)); PROGRESS.row()
+        for i in odd:
+            set_text(ws.cell(row=ws.max_row, column=i + 1), row[i])
 
 
 def upgrade_formulas(wb):
@@ -460,7 +486,7 @@ def upgrade_formulas(wb):
         for col in cols if sheet in wb.sheetnames else "":
             for cell in wb[sheet][col]:
                 if isinstance(cell.value, str) and cell.value.startswith("="):
-                    new = re.sub(r"(\$Q\$2:\$Q\$\d+),(\$[NT]\d+)(?=[,)])", lambda m: f"{m[1]},{reason_criterion(m[2])}", cell.value)
+                    new = re.sub(r"(\$[A-Z]+\$2:\$[A-Z]+\$\d+),(\$[NT]\d+)(?=[,)])", lambda m: f"{m[1]},{reason_criterion(m[2])}", cell.value)
                     n += new != cell.value
                     cell.value = new
     if "問卷項目總覽" in wb.sheetnames:
@@ -706,7 +732,7 @@ def fast_read_excel(path, sheet_name, header=0, nrows=None, **na):
         return None
 
 
-def _cell_tail(value, ws, style=0, loaded=False):
+def _cell_tail(value, ws, style=0, loaded=False, text=False):
     """一個值寫成儲存格 XML 時，r="…" 之後的部分(與 openpyxl 輸出逐字相同)。
     loaded=True：值來自既有檔案，文字一律視為文字(不因 = 開頭變公式)；沒有值也沒有樣式者不寫出，回傳 None。"""
     st = f' s="{style}"' if style else ""
@@ -722,7 +748,7 @@ def _cell_tail(value, ws, style=0, loaded=False):
     got = []
     from openpyxl.cell import Cell
     c = Cell(ws, 1, 1)                                       # 不加入工作表，僅借用其樣式表(日期格式需登記)
-    if loaded and type(value) is str:
+    if (loaded or text) and type(value) is str:              # text=True：= 開頭仍是文字
         c._value, c.data_type = value, "s"
     else:
         c.value = value
@@ -730,7 +756,7 @@ def _cell_tail(value, ws, style=0, loaded=False):
     return '"' + st + ET.tostring(got[0], encoding="unicode").split('r="A1"', 1)[1]
 
 
-def frame_cells(df, ws):
+def frame_cells(df, ws, text=False):
     """DataFrame → [(各不重複值的儲存格 XML, 每列代碼)]，供 rows_xml 使用。"""
     cols = []
     for j in range(len(df.columns)):
@@ -741,7 +767,7 @@ def frame_cells(df, ws):
             codes, uniq = pd.factorize(keys); uniq = [k[1] for k in uniq]
         else:
             codes, uniq = pd.factorize(arr)
-        tails = [_cell_tail(v.item() if isinstance(v, np.generic) else v, ws) for v in uniq]
+        tails = [_cell_tail(v.item() if isinstance(v, np.generic) else v, ws, text=text) for v in uniq]
         if (codes < 0).any():
             tails.append(_cell_tail(arr[int(np.argmax(codes < 0))], ws))           # 代碼 -1 → 末項
         cols.append((tails, codes))
@@ -1498,6 +1524,7 @@ def main():
 
     # 題目英文 -> 題號 -> 構面(供非滿意度表對應)
     _q = pd.DataFrame({"題目": df1["題目"], "題號": _qnum})
+    _q = _q[_q["題目"].notna()]                        # 空白題目無從對應，其原因維持「其他」
     text_to_qnum = _q.drop_duplicates("題號").set_index("題目")["題號"].to_dict()
     for _t, _n in _q.drop_duplicates().itertuples(index=False):
         text_to_qnum.setdefault(_t, _n)                # 各月題目文字可能不同，每種文字都要認得
@@ -1570,12 +1597,20 @@ def main():
     _FILTER_COLS = ["會員卡別", "國籍", "班機編號", "機型", "艙等", "起飛城市", "填答來源", "性別", "搭機年度"]
     if CLEAN_SUBITEMS and _is_sub.any():                  # 同一問卷同時有 16 與 16.1 時以 16 為準
         _k = pd.MultiIndex.from_frame(sat[["問卷編號", "構面", "搭機年度", "搭機月份", "起飛城市"]].astype(str))
-        sat = sat[~(_is_sub & _k.isin(_k[~_is_sub]))].copy()
+        _main = ~_is_sub & pd.to_numeric(sat["分數"], errors="coerce").notna()
+        sat = sat[~(_is_sub & _k.isin(_k[_main]))].copy()
     sat["搭機年度"] = _to_int_str(sat["搭機年度"])
     sat["搭機月份"] = _to_int_str(sat["搭機月份"])
     for c in _FILTER_COLS:
         sat[c] = filter_text(sat[c])
+    _other = int(sat["構面"].isna().sum())
+    if _other:
+        print(f"　ℹ 滿意度有 {_other:,} 列題號不屬於 5 大項目，不列入明細與統計")
+        sat = sat[sat["構面"].notna()]
     sat = _apply_year_source_rule(sat, "滿意度")          # 2025 僅計入 EDM 連結填答
+    if not pd.to_numeric(sat["分數"], errors="coerce").notna().any():
+        raise RuntimeError("來源檔中沒有任何可列入統計的評分，無法產製。\n"
+                           "　→ 請確認題號、分數欄有資料，以及 2025 年是否只有非 EDM 問卷(依規則不計入)。")
     try:
         _yc = sat["搭機年度"].astype(str).value_counts().to_dict()
         print(f"　📅 各年度滿意度列數：{ {k: int(v) for k, v in sorted(_yc.items())} }")
@@ -1696,7 +1731,8 @@ def main():
         L = {
             "構面": opts(sdf["構面"], DIM_ORDER),
             "會員卡別": opts(sdf["會員卡別"], order_cards(sdf["會員卡別"].dropna().astype(str).unique())),
-            "艙等": opts(sdf["艙等"], [CABIN_MAP[k] for k in ["C", "K", "Y"] if CABIN_MAP[k] in set(sdf["艙等"])]),
+            "艙等": opts(sdf["艙等"], sorted(sdf["艙等"].astype(str).unique(), key=lambda v: (
+                [*CABIN_MAP.values(), v].index(v), v))),
             "機型": opts(sdf["機型"]),
             "起飛城市": opts(sdf["起飛城市"]),
             "區域": opts(sdf["區域"], [r for r in REGION_ORDER if r in set(sdf["區域"])]
@@ -1799,10 +1835,9 @@ def main():
             cell.font = F(10, True, WHITE); cell.fill = fill(EVA_GREEN)
             cell.alignment = C; cell.border = thin_box
         if FAST:                                   # 資料列於儲存時直接寫出，不逐格建立物件
-            BIG[name] = (len(dataframe) + 1, rows_xml(frame_cells(dataframe, ws), len(dataframe), 2))
+            BIG[name] = (len(dataframe) + 1, rows_xml(frame_cells(dataframe, ws, text=True), len(dataframe), 2))
         else:
-            for row in dataframe.itertuples(index=False):
-                ws.append(list(row)); PROGRESS.row()
+            append_rows(ws, dataframe)
         # 寬度
         widths = {"問卷編號": 11, "會員卡別": 9, "國籍": 8, "搭機年度": 9, "搭機月份": 9,
                   "班機編號": 11, "機型": 7, "艙等": 13, "起飛城市": 9, "填答來源": 10,
@@ -2172,26 +2207,37 @@ def main():
         _no_score = int((pd.to_numeric(_ex_sat["分數"], errors="coerce").isna() & _ex_sat["問卷編號"].notna()).sum()) if len(_ex_sat) else 0
         if _no_score:
             print(f"　⚠ 既有明細有 {_no_score:,} 列沒有分數，會使平均偏低；請刪除這些列，或以 FULL(重建所有頁籤)重新產生一次。")
-        _ex_sat_ids = set(_ex_sat["問卷編號"].astype(str)) if len(_ex_sat) else set()
-        _ex_rsn_ids = set(_ex_rsn["問卷編號"].astype(str)) if len(_ex_rsn) else set()
+        _no_item = int((_ex_sat["構面"].isna() & _ex_sat["問卷編號"].notna()).sum()) if len(_ex_sat) else 0
+        if _no_item:
+            print(f"　⚠ 既有明細有 {_no_item:,} 列沒有滿意度項目(如舊版保留的子題)，未計入分析；請以 FULL(重建所有頁籤)重新產生一次。")
+        # 內容已被清空的列不算既有問卷
+        _ex_sat_ids, _ex_rsn_ids = (set(survey_ids(x["問卷編號"][x["問卷編號"].notna() | x["構面"].notna()])) if len(x) else set()
+                                    for x in (_ex_sat, _ex_rsn))
         # 新資料 = 問卷編號尚未存在於現有明細者(整份問卷視為一筆，已存在即略過)
-        _new_sat = sat[~sat["問卷編號"].astype(str).isin(_ex_sat_ids)].copy()
-        _new_rsn = rsn[~rsn["問卷編號"].astype(str).isin(_ex_rsn_ids)].copy()
-        _skip_q = sat["問卷編號"].astype(str).isin(_ex_sat_ids).sum()
+        _new_sat = sat[~survey_ids(sat["問卷編號"]).isin(_ex_sat_ids)].copy()
+        _new_rsn = rsn[~survey_ids(rsn["問卷編號"]).isin(_ex_rsn_ids)].copy()
+        _skip_q = survey_ids(sat["問卷編號"]).isin(_ex_sat_ids).sum()
+
+        def _same_order(new, ex):
+            """使用者在明細中間插入欄位時，新資料依現有標題的位置寫入，不可錯欄。"""
+            names = list(ex.columns)
+            if names[:len(new.columns)] == list(new.columns) or not set(new.columns) <= set(names):
+                return new
+            new = new.reindex(columns=names).astype(object)
+            return new.where(new.notna(), None)
+        _new_sat, _new_rsn = _same_order(_new_sat, _ex_sat), _same_order(_new_rsn, _ex_rsn)
         # 往下新增(不重建、不更動既有列)
         if _fast:
             for _n, _old, _xml, _new in (("滿意度明細", _ex_sat, _xml_sat, _new_sat), ("原因明細", _ex_rsn, _xml_rsn, _new_rsn)):
                 BIG[_n] = (1 + len(_old) + len(_new), itertools.chain(
-                    _xml(), rows_xml(frame_cells(_new, wb[_n]), len(_new), 2 + len(_old))))
+                    _xml(), rows_xml(frame_cells(_new, wb[_n], text=True), len(_new), 2 + len(_old))))
         else:
-            for _row in _new_sat.itertuples(index=False):
-                ws_sat.append(list(_row))
-            for _row in _new_rsn.itertuples(index=False):
-                ws_rsn.append(list(_row))
+            append_rows(ws_sat, _new_sat)
+            append_rows(ws_rsn, _new_rsn)
         _last_sat = BIG["滿意度明細"][0] if _fast else ws_sat.max_row
         _last_rsn = BIG["原因明細"][0] if _fast else ws_rsn.max_row
-        ws_sat.auto_filter.ref = f"A1:{get_column_letter(len(sat.columns))}{_last_sat}"
-        ws_rsn.auto_filter.ref = f"A1:{get_column_letter(len(rsn.columns))}{_last_rsn}"
+        ws_sat.auto_filter.ref = f"A1:{get_column_letter(len(_new_sat.columns))}{_last_sat}"
+        ws_rsn.auto_filter.ref = f"A1:{get_column_letter(len(_new_rsn.columns))}{_last_rsn}"
         _added_sat, _added_rsn = len(_new_sat), len(_new_rsn)
 
         # 累積後資料(現有 + 新增)→ 重新推導清單，使下拉含全部累積期間之分類
@@ -2222,15 +2268,13 @@ def main():
             for r in range(2, _CLR_HI + 1):
                 wl[f"R{r}"] = None
             for i, v in enumerate(REASON_LIST, 2):
-                wl[f"R{i}"] = v
+                set_text(wl[f"R{i}"], v)
             # (3) 原因格線來源(T 欄)：項目數不變→就地更新；有變動→保留並提示改用 --rebuild
             _oldT = [str(wl[f"T{r}"].value) for r in range(2, _CLR_HI + 1) if wl[f"T{r}"].value not in (None, "")]
-            if len(_oldT) == len(REASON_LIST) and (_oldT == [NO_REASON]) == (REASON_LIST == [NO_REASON]):
-                for i, v in enumerate(REASON_LIST, 2):
-                    wl[f"T{i}"] = v
-            elif {x.lower() for x in _oldT} >= {x.lower() for x in REASON_LIST}:
+            _known = {x.lower() for x in _oldT}
+            if len(_known) < len(_oldT):
                 print("　⚠ 待改善原因中有只差大小寫的重複項目，會重複計算；請以 FULL(重建所有頁籤)重新產生一次。")
-            else:
+            if not {x.lower() for x in REASON_LIST} <= _known | {NO_REASON}:
                 print("　⚠ 出現新的待改善原因，『原因解析』等分頁尚未納入；請以 FULL(重建所有頁籤)重新產生一次。")
             # (4) 月份清單與起訖月篩選(舊版單格月份一併轉換)、連動清單，以及引用它們的查表公式範圍
             _month_cells = old_month_cells(wb)
@@ -2271,7 +2315,7 @@ def main():
 
         # ---- 同步更新各分頁標題之資料期間與概況數字(依累積後資料)；只替換期間/數字，其餘文字保留 ----
         _p_tw, _p_tight, _p_en, _ = period_labels(_comb_sat)
-        _n_survey = _comb_sat["問卷編號"].astype(str).nunique()
+        _n_survey = survey_ids(_comb_sat["問卷編號"]).replace("", None).nunique()
         _RE_TW = r"\d{4} 年 \d{1,2} 月(?: ～ \d{4} 年 \d{1,2} 月（共 \d+ 個月別）)?"
         _RE_TIGHT = r"\d{4}年\d{1,2}月(?:～\d{4}年\d{1,2}月)?"
         _RE_EN = r"\([A-Z0-9]{1,3} \d{4}(?: – [A-Z0-9]{1,3} \d{4})?\)"
@@ -2341,10 +2385,17 @@ def main():
         print(f"　已依累積資料刷新『清單』類別欄({_cat_changes} 欄)與下拉範圍({_dv_changes} 處)；"
               f"分析分頁與人工維護維持原樣。")
         # 分析表的列於建檔時固定，新分類不會自動加列 → 提示重建
+        def _listed_values(sn, d):
+            """該分析表目前列出的分類；同一頁有多張表，須分開比對。"""
+            col = [None if c.value is None else str(c.value) for c in wb[sn]["B"]]
+            head = next((i for i, v in enumerate(col) if v and v.startswith(f"{d} × ")), None)
+            if sn != "交叉分析" or head is None:
+                return set(col)
+            return set(itertools.takewhile(bool, col[head + 2:]))
         for _sn, _d in (("城市排行", "起飛城市"), ("交叉分析", "機型"), ("交叉分析", "會員卡別"),
                         ("交叉分析", "艙等"), ("交叉分析", "區域")):
             if _sn in wb.sheetnames:
-                _rows = {str(c.value) for c in wb[_sn]["B"]}
+                _rows = _listed_values(_sn, _d)
                 _new_vals = [v for v in LISTS[_d] if v != "全部" and v not in _rows]
                 if _new_vals:
                     print(f"　⚠ 『{_sn}』未列出新的{_d}：{'、'.join(_new_vals)}；請以 FULL(重建所有頁籤)重新產生一次。")
@@ -2379,7 +2430,7 @@ def main():
     # 原因清單放在 R 欄
     ws_list["R1"] = "原因選項清單"; ws_list["R1"].font = F(10, True, WHITE); ws_list["R1"].fill = fill(EVA_GREEN)
     for i, v in enumerate(REASON_LIST, 2):
-        ws_list[f"R{i}"] = v
+        set_text(ws_list[f"R{i}"], v)
     LIST_RANGE = {key: f"'清單'!${get_column_letter(j)}$2:${get_column_letter(j)}${len(LISTS[key])+1}"
                   for j, key in enumerate(list_cols, 1)}
 
@@ -2483,7 +2534,7 @@ def main():
     G_REASON_LO = 2
     G_REASON_HI = 1 + len(REASON_LIST)        # T2:T{...}
     for i, v in enumerate(REASON_LIST, G_REASON_LO):
-        ws_list[f"T{i}"] = v
+        set_text(ws_list[f"T{i}"], v)
     _OV_GRID_PAIRS = rsn_pairs(OV_DIMS, CRIT_OV)   # 問卷項目總覽篩選 -> 套用到原因次數矩陣
     GRID_COL = {}  # 構面 -> 欄位字母
     for d_idx, dim in enumerate(DIM_ORDER):
@@ -2581,7 +2632,7 @@ def main():
     merge_set("A3:L3", f"EVA AIR  Passenger Satisfaction Interactive Dashboard　│　資料期間：{PERIOD_TW} ({PERIOD_EN})",
               F(10, True, WHITE), EVA_MID, C)
     merge_set("A4:L4", f"操作說明：請於左側【篩選條件】點選下拉選單(可選「全部」)，右側分析結果將即時更新　│　"
-                       f"問卷回覆 {sat['問卷編號'].astype(str).nunique():,} 份，評分紀錄 {n_sat:,} 筆",
+                       f"問卷回覆 {sat['問卷編號'].nunique():,} 份，評分紀錄 {n_sat:,} 筆",
               F(9, False, GREY), WHITE, C)
 
     # ── 篩選條件區 (左) ──
@@ -2723,7 +2774,7 @@ def main():
         for col in "NOP":
             ws_.column_dimensions[col].hidden = True
         for rr, name in enumerate(REASON_LIST, 6):
-            ws_[f"N{rr}"] = name
+            set_text(ws_[f"N{rr}"], name)
             ws_[f"O{rr}"] = "=" + count(f"{rsn_col('Q')},{reason_criterion(f'$N{rr}')}")
             ws_[f"O{rr}"].number_format = "#,##0"
             ws_[f"P{rr}"] = f"=O{rr}+ROW()/100000"
@@ -2965,7 +3016,7 @@ def main():
         if vbg: ws0.cell(row=r, column=4).fill = fill(vbg)
 
     r = 6
-    r = section(r, "一、資料概況", overview_rows(sat, n_rsn, sat["問卷編號"].astype(str).nunique(), PERIOD_TW), F(10.5, True), 10.5)
+    r = section(r, "一、資料概況", overview_rows(sat, n_rsn, sat["問卷編號"].nunique(), PERIOD_TW), F(10.5, True), 10.5)
     sheets_desc = [
         ("互動查詢", "★主要工具：左側下拉選單篩選，右側即時顯示平均分數、達標狀態、回覆筆數、滿意占比、分數分布與待改善原因TOP10。"),
         ("年度目標達成", "各年度×服務項目加權平均(Σ分數/Σ人數)，回覆人數≤5不列計；含2026合併項目(臨櫃報到+登機、貴賓室服務)；達標綠/未達標紅。"),
